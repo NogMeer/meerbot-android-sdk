@@ -1,5 +1,11 @@
 # JitPack собирает зеркало сам: JDK по умолчанию у него ниже 17, а сборка требует 17
-# (AGP 8.5 + Kotlin jvmTarget 17). Без этого файла сборка падает на «Unsupported class file».
+# (AGP 8.5 + Kotlin 2.1, jvmTarget 17). Без этого файла сборка падает на «Unsupported class file».
+#
+# С 0.6.0 SDK — Kotlin Multiplatform, и публикаций ТРИ: корневая `sdk` (Gradle module metadata,
+# по ней Gradle потребителя сам выбирает вариант), `sdk-android` (AAR) и `sdk-desktop` (JAR).
+# `publishToMavenLocal` без имени публикации кладёт в ~/.m2 все три — JitPack раздаёт то, что
+# там нашёл. Привязать команду к одной публикации значило бы отдать корневой модуль, который
+# ссылается на несуществующие у JitPack артефакты платформ.
 jdk:
   - openjdk17
 install:
