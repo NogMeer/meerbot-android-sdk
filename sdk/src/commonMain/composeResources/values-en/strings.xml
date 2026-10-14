@@ -48,4 +48,6 @@
     <string name="meerbot_attachment_no_viewer">No app available to open this file.</string>
     <string name="meerbot_loading_older">Loading earlier messages…</string>
     <string name="meerbot_older_failed">Couldn’t load earlier messages</string>
+    <string name="meerbot_attachment_open_external">Open in app</string>
+    <string name="meerbot_attachment_viewer_close">Close preview</string>
 </resources>

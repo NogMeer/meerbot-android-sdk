@@ -76,6 +76,13 @@ internal expect fun rememberFileOpener(): FileOpener
 /** Превью картинки не крупнее [maxPx] по длинной стороне. `null` — байты не картинка. */
 internal expect fun decodeImagePreview(bytes: ByteArray, maxPx: Int): ImageBitmap?
 
+/**
+ * Отправка сообщения сочетанием Shift+Enter с физической клавиатуры. Desktop — да (там поле
+ * ввода — основной способ писать, а Enter остаётся переносом строки). Android — нет: на
+ * телефоне отправляют кнопкой, а Enter экранной клавиатуры — перенос.
+ */
+internal expect val sendOnShiftEnter: Boolean
+
 /** Системная «убрать анимации» (Android — Специальные возможности). На desktop её нет. */
 @Composable
 internal expect fun animationsDisabled(): Boolean

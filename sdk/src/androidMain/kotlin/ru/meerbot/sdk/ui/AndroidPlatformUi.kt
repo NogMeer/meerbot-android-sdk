@@ -134,3 +134,5 @@ internal actual fun animationsDisabled(): Boolean {
         ) == 0f
     }
 }
+
+internal actual val sendOnShiftEnter: Boolean = false

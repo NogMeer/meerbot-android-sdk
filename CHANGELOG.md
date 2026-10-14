@@ -30,6 +30,7 @@ desktop (Windows/JVM). Мажорная для 0.x версия — ломает
   меняются; Java-код `new ApiClient(…, context)` больше не компилируется.
 
 ### Добавлено
+- **Desktop: отправка Shift+Enter** (Enter — перенос строки). На Android отправка — кнопкой.
 - **Desktop-таргет (`jvm("desktop")`, Windows).** `MeerBot.configure(apiKey, secureStore, appInfo, baseUrl)`
   и `configure(configuration, secureStore, httpClient)`, тот же `MeerBot.ChatScreen(...)`,
   `identify`, `identityStatus`, `preconnect`, `refresh`, `reset`, `chatController()`.
@@ -59,6 +60,10 @@ desktop (Windows/JVM). Мажорная для 0.x версия — ломает
   `api`-зависимости: их типы стоят в публичных сигнатурах.
 
 ### Исправлено
+- **Картинка в ленте показывается целиком.** Пропорции превью берутся у самой картинки; раньше
+  без `width`/`height` вложения ставилась заглушка 4:3 с обрезкой, и фото резалось сверху и снизу.
+  По нажатию картинка открывается в полноэкранном просмотре с кнопкой «Открыть в приложении».
+- **Курсор остаётся в поле ввода после отправки.**
 - **Слияние манифеста с хостом, у которого есть свой `FileProvider`.** С 0.4.0 SDK объявлял
   провайдер вложений самим `androidx.core.content.FileProvider`, и у приложения со своим
   провайдером того же класса сборка падала на `processMainManifest` (разные `authorities` и

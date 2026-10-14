@@ -54,4 +54,6 @@
     <string name="meerbot_attachment_no_viewer">Нет приложения для открытия этого файла.</string>
     <string name="meerbot_loading_older">Загружаем предыдущие сообщения…</string>
     <string name="meerbot_older_failed">Не удалось загрузить предыдущие сообщения</string>
+    <string name="meerbot_attachment_open_external">Открыть в приложении</string>
+    <string name="meerbot_attachment_viewer_close">Закрыть просмотр</string>
 </resources>

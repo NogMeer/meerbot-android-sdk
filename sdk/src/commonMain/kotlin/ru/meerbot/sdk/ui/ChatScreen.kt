@@ -1,5 +1,13 @@
 package ru.meerbot.sdk.ui
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -594,6 +602,15 @@ private fun ChatInput(
     onSend: () -> Unit,
 ) {
     val canSend = (draft.isNotBlank() || pending.isNotEmpty()) && !sending && !closed
+    // После отправки курсор остаётся в поле: человек пишет следующее сообщение сразу, не
+    // возвращаясь к полю мышью (desktop) и не теряя клавиатуру (Android).
+    val inputFocus = remember { FocusRequester() }
+    val send: () -> Unit = {
+        if (canSend) {
+            onSend()
+            runCatching { inputFocus.requestFocus() }
+        }
+    }
 
     // Вертикальную метрику поле ввода задаёт САМО, а не берёт из typography хоста. Высота
     // каретки в BasicTextField равна высоте строки, а высота строки по умолчанию — метрики
@@ -660,6 +677,18 @@ private fun ChatInput(
                 maxLines = 5,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusRequester(inputFocus)
+                    .onPreviewKeyEvent { event ->
+                        // Shift+Enter — отправка (desktop); без Shift Enter остаётся переносом.
+                        if (sendOnShiftEnter && event.type == KeyEventType.KeyDown &&
+                            event.key == Key.Enter && event.isShiftPressed
+                        ) {
+                            send()
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 decorationBox = { inner ->
                     if (draft.isEmpty()) {
@@ -680,7 +709,7 @@ private fun ChatInput(
         }
         Spacer(modifier = Modifier.width(8.dp))
         FilledIconButton(
-            onClick = { if (canSend) onSend() },
+            onClick = send,
             enabled = canSend,
             modifier = Modifier.size(48.dp),
             colors = IconButtonDefaults.filledIconButtonColors(

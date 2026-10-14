@@ -1,5 +1,13 @@
 package ru.meerbot.sdk.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,9 +85,14 @@ internal fun MessageAttachments(
 private sealed interface ImageLoad {
     object Loading : ImageLoad
     object Failed : ImageLoad
-    data class Ready(val bitmap: ImageBitmap) : ImageLoad
+    class Ready(val bitmap: ImageBitmap, val bytes: ByteArray) : ImageLoad
 }
 
+/**
+ * Превью картинки в ленте — ЦЕЛИКОМ, в своих пропорциях. Пропорции берутся у самой картинки,
+ * как только она загружена: `width`/`height` вложения есть не всегда, и прежняя заглушка 4:3
+ * с `ContentScale.Crop` резала фото сверху и снизу. По нажатию — полноэкранный просмотр.
+ */
 @Composable
 private fun AttachmentImage(
     controller: ChatController,
@@ -87,30 +100,36 @@ private fun AttachmentImage(
     attachment: Attachment,
 ) {
     val imageDescription = stringResource(Res.string.meerbot_attachment_image)
+    var viewerOpen by remember { mutableStateOf(false) }
     // Ключ включает serverId: локальная строка получает его после подтверждения, и тогда картинку
     // можно догрузить из сети, даже если байты из кэша уже вытеснены.
     val load by produceState<ImageLoad>(ImageLoad.Loading, attachment.mediaId, messageServerId) {
         value = try {
             val bytes = controller.mediaBytes(messageServerId, attachment)
             val bitmap = withContext(Dispatchers.Default) { decodeImagePreview(bytes, MAX_IMAGE_PX) }
-            if (bitmap != null) ImageLoad.Ready(bitmap) else ImageLoad.Failed
+            if (bitmap != null) ImageLoad.Ready(bitmap, bytes) else ImageLoad.Failed
         } catch (e: Throwable) {
             // 401/пропавшее медиа/битые байты — заглушка, а не краш. Байты в лог не пишем.
             ImageLoad.Failed
         }
     }
 
-    val aspect = attachment.width?.takeIf { it > 0 }?.let { w ->
-        attachment.height?.takeIf { it > 0 }?.let { h -> w.toFloat() / h.toFloat() }
-    } ?: DEFAULT_IMAGE_ASPECT
+    val ready = load as? ImageLoad.Ready
+    val aspect = ready?.bitmap?.let { it.width.toFloat() / it.height.toFloat() }
+        ?: attachment.width?.takeIf { it > 0 }?.let { w ->
+            attachment.height?.takeIf { it > 0 }?.let { h -> w.toFloat() / h.toFloat() }
+        }
+        ?: DEFAULT_IMAGE_ASPECT
 
     Box(
         modifier = Modifier
             .widthIn(max = 240.dp)
             .fillMaxWidth()
-            .aspectRatio(aspect)
+            // Очень вытянутые картинки (скриншот длинной страницы) не должны занимать всю ленту.
+            .aspectRatio(aspect.coerceIn(MIN_PREVIEW_ASPECT, MAX_PREVIEW_ASPECT))
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
+            .then(if (ready != null) Modifier.clickable { viewerOpen = true } else Modifier)
             .semantics { contentDescription = imageDescription },
         contentAlignment = Alignment.Center,
     ) {
@@ -118,8 +137,8 @@ private fun AttachmentImage(
             is ImageLoad.Ready -> Image(
                 bitmap = state.bitmap,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth(),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
             )
             ImageLoad.Loading -> CircularProgressIndicator(
                 modifier = Modifier.size(24.dp),
@@ -132,6 +151,68 @@ private fun AttachmentImage(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(32.dp),
             )
+        }
+    }
+
+    if (viewerOpen && ready != null) {
+        ImageViewer(bytes = ready.bytes, attachment = attachment, onClose = { viewerOpen = false })
+    }
+}
+
+/**
+ * Полноэкранный просмотр картинки: целиком, в высоком разрешении, закрытие — тап по фону или
+ * крестик. «Открыть в приложении» отдаёт файл системному просмотрщику (масштаб, сохранение).
+ */
+@Composable
+private fun ImageViewer(bytes: ByteArray, attachment: Attachment, onClose: () -> Unit) {
+    val opener = rememberFileOpener()
+    val notify = LocalNotify.current
+    val scope = rememberCoroutineScope()
+    val noViewer = stringResource(Res.string.meerbot_attachment_no_viewer)
+    val full by produceState<ImageBitmap?>(null, bytes) {
+        value = withContext(Dispatchers.Default) { decodeImagePreview(bytes, MAX_VIEWER_PX) }
+    }
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .clickable(onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bitmap = full
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = stringResource(Res.string.meerbot_attachment_image),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                )
+            } else {
+                CircularProgressIndicator(color = Color.White)
+            }
+            Row(
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = {
+                    scope.launch {
+                        if (opener.open(bytes, attachment) == OpenResult.NoViewer) {
+                            notify(Notice(noViewer, long = true))
+                        }
+                    }
+                }) {
+                    Text(stringResource(Res.string.meerbot_attachment_open_external), color = Color.White)
+                }
+                IconButton(onClick = onClose) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = stringResource(Res.string.meerbot_attachment_viewer_close),
+                        tint = Color.White,
+                    )
+                }
+            }
         }
     }
 }
@@ -232,6 +313,9 @@ private suspend fun openAttachment(
 // ─── Утилиты ────────────────────────────────────────────────────────────────────────────────
 
 private const val MAX_IMAGE_PX = 1280
+private const val MAX_VIEWER_PX = 2560
+private const val MIN_PREVIEW_ASPECT = 0.5f
+private const val MAX_PREVIEW_ASPECT = 3f
 private const val DEFAULT_IMAGE_ASPECT = 4f / 3f
 
 internal fun humanSize(bytes: Long): String = when {

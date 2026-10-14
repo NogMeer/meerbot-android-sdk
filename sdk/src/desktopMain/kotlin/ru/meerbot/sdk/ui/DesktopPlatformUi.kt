@@ -182,3 +182,5 @@ internal actual fun decodeImagePreview(bytes: ByteArray, maxPx: Int): ImageBitma
 
 @Composable
 internal actual fun animationsDisabled(): Boolean = false
+
+internal actual val sendOnShiftEnter: Boolean = true
