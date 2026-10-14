@@ -7,14 +7,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import ru.meerbot.sdk.network.ApiClient
 import ru.meerbot.sdk.network.ClientPlatform
 import ru.meerbot.sdk.network.IdentityCoordinator
 import ru.meerbot.sdk.network.IdentityStatus
 import ru.meerbot.sdk.network.MeerBotConfiguration
+import ru.meerbot.sdk.MeerBotIncoming
 import ru.meerbot.sdk.state.ChatController
+import ru.meerbot.sdk.state.ReadTracker
+import ru.meerbot.sdk.state.newIncomingFlow
 import ru.meerbot.sdk.ui.NotConfiguredScreen
 import java.util.UUID
 import ru.meerbot.sdk.ui.ChatScreen as ChatScreenImpl
@@ -70,6 +80,25 @@ internal object MeerBotCore {
 
     @Volatile
     private var visitorUuid: String? = null
+
+    /**
+     * Счётчик непрочитанных и события новых входящих — ОДНИ на процесс: хост подписывается до
+     * `configure` и не переподписывается после повторного `configure`/`reset()`. Пишут в них
+     * трекеры прочитанного каждого контроллера.
+     */
+    private val unreadFlow = MutableStateFlow(0)
+    private val incomingFlow = newIncomingFlow()
+
+    val unreadCount: StateFlow<Int> = unreadFlow.asStateFlow()
+    val incomingMessages: SharedFlow<MeerBotIncoming> = incomingFlow.asSharedFlow()
+
+    /** Фоновый опрос (desktop). Только главный поток. */
+    private var backgroundJob: Job? = null
+
+    /** Пауза между тиками фонового опроса вместо `delay` — для тестов. */
+    @VisibleForTesting
+    @Volatile
+    internal var backgroundIntervalOverrideMs: Long? = null
 
     /** Решает, что значит очередной `identify`: вход, свежий токен, смена человека, выход. */
     @Volatile
@@ -161,11 +190,16 @@ internal object MeerBotCore {
             store.identitySeq,
             platform,
         )
-        val chat = ChatController(apiClient, scope)
+        // Новая лента пуста: счётчик прежнего контроллера к ней не относится, его пересчитает
+        // первая же влитая страница (отметки прочитанного — в хранилище).
+        unreadFlow.value = 0
+        val tracker = ReadTracker(StorageReadMarkers(store), unreadFlow, incomingFlow)
+        val chat = ChatController(apiClient, scope, tracker)
         val coordinator = IdentityCoordinator(
             client = apiClient,
             installationId = installation,
             subjects = store.subjectHash,
+            // Контроллер сбрасывает и отметки прочитанного: они принадлежали прежнему человеку.
             resetFeed = chat::resetForIdentityChange,
         )
 
@@ -317,12 +351,47 @@ internal object MeerBotCore {
         mainThread.execute { applyReset() }
     }
 
+    /**
+     * Фоновый опрос (desktop): тик сразу, затем раз в [intervalSeconds] (не чаще
+     * [MIN_BACKGROUND_INTERVAL_SECONDS]). Повторный вызов перезапускает опрос с новым интервалом.
+     * Сам тик в сеть не ходит без переписки и при открытом экране — см. [backgroundTick].
+     */
+    fun startBackgroundRefresh(intervalSeconds: Int) {
+        val intervalMs = backgroundIntervalMs(intervalSeconds)
+        mainThread.execute {
+            backgroundJob?.cancel()
+            backgroundJob = scope.launch {
+                runBackgroundRefresh(backgroundIntervalOverrideMs ?: intervalMs, tick = ::backgroundTick)
+            }
+        }
+    }
+
+    fun stopBackgroundRefresh() {
+        mainThread.execute {
+            backgroundJob?.cancel()
+            backgroundJob = null
+        }
+    }
+
+    /**
+     * Один тик фонового опроса — тот же путь, что `refresh()`. Без запросов вовсе, если SDK не
+     * настроен, переписки у установки нет или экран чата открыт (он догоняет ленту сам).
+     *
+     * @return ошибка догона (в лог); `null` — догнали или пропустили.
+     */
+    internal suspend fun backgroundTick(): Throwable? {
+        val chat = controller ?: return null
+        if (chat.isScreenVisible || !chat.hasConversation()) return null
+        return chat.refreshNow(silent = true)
+    }
+
     @MainThread
     private fun applyReset() {
         // Ответ, пришедший сброшенному клиенту, не должен трогать флаг выхода следующей настройки.
         client?.retire()
         controller?.stop()
         controller?.store?.resetForLogout()
+        unreadFlow.value = 0
         client = null
         controller = null
         identity = null

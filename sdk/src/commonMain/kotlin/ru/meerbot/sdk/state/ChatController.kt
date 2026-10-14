@@ -14,6 +14,7 @@ import ru.meerbot.sdk.network.ChatStreamEvent
 import ru.meerbot.sdk.network.HistoryMessage
 import ru.meerbot.sdk.network.HistoryPage
 import ru.meerbot.sdk.network.MeerBotError
+import ru.meerbot.sdk.internal.SdkLog
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -33,10 +34,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * `stop()` с чужого потока гонялся бы со `start()` экрана (двойной старт, потерянный
  * `streamJob`, и поток прежнего пользователя писал бы в очищенную ленту).
  */
-class ChatController(
+class ChatController internal constructor(
     private val client: ApiClient,
     private val scope: CoroutineScope,
+    /** Прочитанное и события новых входящих; у `MeerBot` — с отметками в хранилище установки. */
+    internal val readTracker: ReadTracker,
 ) {
+
+    /** Контроллер для своего UI хоста: отметки прочитанного живут в памяти процесса. */
+    constructor(client: ApiClient, scope: CoroutineScope) : this(client, scope, ReadTracker(InMemoryReadMarkers()))
 
     val store = ChatStore()
     val state: StateFlow<ChatState> get() = store.state
@@ -46,6 +52,19 @@ class ChatController(
     private var pollJob: Job? = null
     /** Экран чата на виду. Догон крутится ТОЛЬКО когда экран открыт и сессия готова. */
     private var screenVisible = false
+
+    /**
+     * Приложение ушло в фон при открытом экране ([onEnterBackground]): ленту никто не видит, и
+     * новые входящие — непрочитанные, с событием для хоста.
+     */
+    private var inBackground = false
+
+    /** Экран открыт и виден: входящие в ленте прочитаны, событий о них нет. */
+    internal val isScreenVisible: Boolean get() = screenVisible && !inBackground
+
+    /** Ошибка рукопожатия/истории последнего старта — для лога фонового опроса. */
+    @Volatile
+    private var sessionError: Throwable? = null
 
     /**
      * Фоновый догон остановлен: сессия не восстанавливается (`device_not_found` и `jwt_*` после
@@ -86,6 +105,12 @@ class ChatController(
         const val OLDER_PAGE_LIMIT = 20
         /** Потолок вложений на сообщение — контракт бэкенда (`uploadIds[] ≤ 10`). */
         const val MAX_ATTACHMENTS = 10
+        /**
+         * Сколько страниц [OLDER_PAGE_LIMIT] догружается при старте ленты, чтобы дойти до первого
+         * непрочитанного. Дальше лента открывается на самом старом загруженном непрочитанном, а
+         * остальное подгружает прокрутка вверх.
+         */
+        const val MAX_UNREAD_BACKFILL_PAGES = 3
 
         /**
          * RFC 4122 (версии 1–5) — ровно то, что принимает сервер. Строка ленты, заведённая
@@ -99,7 +124,11 @@ class ChatController(
     @MainThread
     fun start() {
         screenVisible = true
+        inBackground = false
         catchUpSuspended = false
+        // Отметка прочитанного — ДО того, как лента станет прочитанной: от неё экран ищет первое
+        // непрочитанное и ставит разделитель.
+        readTracker.onScreenOpened(store.messages, conversationKnown = client.conversationId != null)
         if (startJob?.isActive == true) return
 
         // Сессия уже поднята: контроллер живёт в синглтоне SDK и переживает закрытие экрана.
@@ -111,8 +140,18 @@ class ChatController(
             startPolling()
             return
         }
+        startJob = launchSession(silent = false)
+    }
+
+    /**
+     * Рукопожатие и стартовая история. [silent] — старт без экрана (`refresh()` при закрытом чате,
+     * фоновый опрос): его ошибка экран не красит, если экран к её моменту так и не открыли.
+     * Опрос запускается, только если экран на виду.
+     */
+    private fun launchSession(silent: Boolean): Job {
         val startedEpoch = identityEpoch.get()
-        startJob = scope.launch {
+        sessionError = null
+        return scope.launch {
             try {
                 client.openSession()
                 // Пока шло рукопожатие, сменился пользователь: состоянием владеет уже новый старт.
@@ -123,13 +162,14 @@ class ChatController(
                 runCatching { loadHistory() }
                 if (identityEpoch.get() != startedEpoch) return@launch
                 store.setReady(true)
-                startPolling()
+                if (screenVisible) startPolling()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 if (identityEpoch.get() != startedEpoch) return@launch
+                sessionError = e
                 store.setReady(false)
-                store.setError(chatError(e))
+                if (!silent || screenVisible) store.setError(chatError(e))
             }
         }
     }
@@ -144,6 +184,8 @@ class ChatController(
     internal fun resetForIdentityChange() {
         val wasVisible = screenVisible
         identityEpoch.incrementAndGet()
+        // Отметки прочитанного и «есть переписка» принадлежали прежнему человеку.
+        readTracker.reset()
         catchUpSuspended = false
         stop()
         pendingOutgoing.clear()
@@ -227,7 +269,37 @@ class ChatController(
      * ушёл и он.
      */
     fun refresh() {
-        scope.launch { catchUp(silent = false) }
+        scope.launch { refreshNow(silent = false) }
+    }
+
+    /**
+     * Догнать ленту при закрытом экране. Сессии ещё нет (процесс поднят пушем, фоновый опрос
+     * desktop после перезапуска) — рукопожатие и стартовая история, но ТОЛЬКО если у установки
+     * уже есть переписка: иначе строку устройства на сервере заводил бы каждый, кто чат не
+     * открывал. Новые входящие при закрытом экране уходят событием [ReadTracker.incomingMessages].
+     *
+     * @return ошибка догона; `null` — догнали либо догонять нечего (переписки нет).
+     */
+    internal suspend fun refreshNow(silent: Boolean): Throwable? {
+        if (!store.state.value.ready) {
+            if (!hasConversation()) return null
+            val job = startJob?.takeIf { it.isActive } ?: launchSession(silent = true).also { startJob = it }
+            job.join()
+            if (store.state.value.ready) return null
+            return sessionError ?: MeerBotError.Cancelled
+        }
+        return catchUp(silent)
+    }
+
+    /** У установки есть переписка: сервер назвал диалог или лента хоть раз несла серверные строки. */
+    internal fun hasConversation(): Boolean = client.conversationId != null || readTracker.hasConversation
+
+    /** Отметка прочитанного на момент открытия экрана — от неё экран ищет первое непрочитанное. */
+    internal val unreadAnchor: StateFlow<Long?> get() = readTracker.openAnchor
+
+    /** Сообщить трекеру прочитанного текущую ленту и видимость экрана. */
+    private fun observeFeed() {
+        readTracker.observe(store.messages, visible = isScreenVisible, conversationKnown = client.conversationId != null)
     }
 
     /**
@@ -236,6 +308,11 @@ class ChatController(
      */
     @MainThread
     fun onEnterForeground() {
+        if (inBackground) {
+            inBackground = false
+            // Лента снова на виду — то, что пришло за время фона, прочитано.
+            if (screenVisible) observeFeed()
+        }
         // Остановленный догон не будим: сессия не восстановилась, и каждый возврат из фона
         // снова делал бы рукопожатие и две истории.
         if (!screenVisible || !store.state.value.ready || catchUpSuspended) return
@@ -245,7 +322,10 @@ class ChatController(
 
     /** Ушли в фон: опрос останавливаем — там он даёт только трафик. */
     @MainThread
-    fun onEnterBackground() = stopPolling()
+    fun onEnterBackground() {
+        inBackground = true
+        stopPolling()
+    }
 
     /**
      * Идентификатор диалога — непрозрачен и действителен только в паре с каналом
@@ -322,9 +402,9 @@ class ChatController(
      * Во время отправки догон не идёт: серверная страница принесла бы половину ещё стримящегося
      * ответа и подралась бы с плейсхолдером.
      */
-    private suspend fun catchUp(silent: Boolean) {
+    private suspend fun catchUp(silent: Boolean): Throwable? {
         val state = store.state.value
-        if (!state.ready || state.sending) return
+        if (!state.ready || state.sending) return null
         val startedEpoch = identityEpoch.get()
 
         try {
@@ -336,12 +416,12 @@ class ChatController(
                 // дочитывать длинную ленту. Уже отправленный запрос при этом долетит —
                 // оборвать его на полпути нечем, да и незачем: ответ просто отбрасывается.
                 // Паритет с iOS (`ChatController.catchUp`).
-                if (!currentCoroutineContext().isActive) return
+                if (!currentCoroutineContext().isActive) return null
                 reconcileDevice()
                 val revision = client.deviceRevision
                 val cursor = store.lastServerMessageId
                 val response = client.history(since = if (cursor > 0) cursor else null, limit = 50)
-                if (identityEpoch.get() != startedEpoch) return
+                if (identityEpoch.get() != startedEpoch) return null
                 // Устройство сменилось, пока шёл запрос: страница отобрана по курсору прежнего
                 // треда и полной не является — курсор сбрасывается, страница перечитывается.
                 if (client.deviceRevision != revision) {
@@ -358,6 +438,7 @@ class ChatController(
                 }
                 if (!response.hasMore) break
             }
+            observeFeed()
             // Баннер снимаем, только если повторять нечего: иначе с экрана исчезла бы кнопка
             // «Повторить» вместе с объяснением, почему она там.
             if (store.state.value.retryable == null) store.setError(null)
@@ -366,10 +447,11 @@ class ChatController(
                 catchUpSuspended = false
                 if (screenVisible) startPolling()
             }
+            return null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            if (identityEpoch.get() != startedEpoch) return
+            if (identityEpoch.get() != startedEpoch) return null
             if (e is MeerBotError && e.isExpiredToken) {
                 // Клиент уже переподключился один раз, и сервер снова не признал устройство.
                 // Молча крутить это каждые 6–12 секунд нельзя: догон встаёт до явного действия,
@@ -377,9 +459,10 @@ class ChatController(
                 catchUpSuspended = true
                 stopPolling()
                 store.setError(chatError(e))
-                return
+                return e
             }
             if (!silent) store.setError(chatError(e))
+            return e
         }
     }
 
@@ -644,6 +727,7 @@ class ChatController(
         if (identityEpoch.get() != startedEpoch) return
         if (batch != null) {
             mergeHistory(batch)
+            observeFeed()
             if (settleInterruptedReply(userMessageId, placeholderId)) return
         }
         // Строка подтверждена сервером по id: ответ есть — повторять нечего, ответа нет —
@@ -667,10 +751,49 @@ class ChatController(
      * сохраняет неподтверждённые строки, узнаёт эхо своих и ставит историю над ними.
      */
     private suspend fun loadHistory() {
-        val batch = fetchHistory(INITIAL_HISTORY_LIMIT) ?: return
-        mergeHistory(batch)
-        store.setHasOlder(batch.hasMore)
+        // Догрузка до первого непрочитанного — только для ленты без серверных строк (старт
+        // процесса, смена пользователя или устройства): у уже загруженной ленты разрыва нет,
+        // догон приносит всё новее курсора.
+        val readBefore = if (store.oldestServerMessageId == null) readTracker.lastReadId else null
+        val startedEpoch = identityEpoch.get()
+        val tail = fetchHistory(INITIAL_HISTORY_LIMIT) ?: return
+        val revision = client.deviceRevision
+        val older = ArrayList<HistoryBatch>()
+        var hasOlder = tail.hasMore
+        if (readBefore != null) {
+            var oldest = tail.items.mapNotNull { it.serverId }.minOrNull()
+            while (hasOlder && oldest != null && oldest > readBefore && older.size < MAX_UNREAD_BACKFILL_PAGES) {
+                val page = try {
+                    client.history(before = oldest, limit = OLDER_PAGE_LIMIT)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    // Не дошли до первого непрочитанного — лента откроется на самом старом
+                    // загруженном, остальное подгрузит прокрутка вверх.
+                    SdkLog.warn("unread_backfill_failed", e)
+                    break
+                }
+                // Страница от прежнего пользователя или треда — хвост тоже уже не его.
+                if (identityEpoch.get() != startedEpoch || client.deviceRevision != revision) return
+                val batch = historyBatch(page)
+                older += batch
+                hasOlder = page.hasMore
+                oldest = batch.items.mapNotNull { it.serverId }.minOrNull()
+            }
+        }
+        // Одним слиянием: экран открывается сразу на первом непрочитанном, а не на хвосте, под
+        // который потом подъезжают старые страницы.
+        mergeHistory(if (older.isEmpty()) tail else combine(older.asReversed() + tail, hasOlder))
+        store.setHasOlder(hasOlder)
+        observeFeed()
     }
+
+    private fun combine(batches: List<HistoryBatch>, hasMore: Boolean) = HistoryBatch(
+        items = batches.flatMap { it.items },
+        clientIds = batches.fold(emptyMap()) { acc, b -> acc + b.clientIds },
+        clientIdsSupported = batches.any { it.clientIdsSupported },
+        hasMore = hasMore,
+    )
 
     /**
      * Подгрузить страницу более старых сообщений — экран зовёт, когда пользователь докрутил
@@ -696,6 +819,7 @@ class ChatController(
                 mergeHistory(historyBatch(page))
                 store.setHasOlder(page.hasMore)
                 store.setLoadingOlder(false)
+                observeFeed()
             } catch (e: CancellationException) {
                 store.setLoadingOlder(false)
                 throw e

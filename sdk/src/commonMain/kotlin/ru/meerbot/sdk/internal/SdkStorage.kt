@@ -18,6 +18,9 @@ internal interface SdkStorage {
     /** Запись без ожидания диска (Android — `apply()`). */
     fun putString(key: String, value: String)
 
+    /** Удалить ключ (без ожидания диска). */
+    fun remove(key: String)
+
     /** Стереть всё состояние SDK (`reset()`). */
     fun clear()
 
@@ -28,5 +31,9 @@ internal interface SdkStorage {
     companion object {
         const val KEY_VISITOR_UUID = "visitor_uuid"
         const val KEY_INSTALLATION_ID = "installation_id"
+        /** Отметки прочитанного (см. `StorageReadMarkers`); на desktop — `meerbot_last_read_id` и т.д. */
+        const val KEY_LAST_READ_ID = "last_read_id"
+        const val KEY_LAST_SEEN_ID = "last_seen_id"
+        const val KEY_HAS_CONVERSATION = "has_conversation"
     }
 }

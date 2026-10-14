@@ -3,6 +3,8 @@ package ru.meerbot.sdk
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
 import ru.meerbot.sdk.internal.MeerBotCore
 import ru.meerbot.sdk.internal.SDK_VERSION
@@ -27,8 +29,9 @@ import ru.meerbot.sdk.state.ChatController
  * - хранилище секретов даёт хост ([MeerBotSecureStore]) — SDK не лезет в DPAPI/Keychain сам;
  * - версию приложения даёт хост ([MeerBotAppInfo]) — манифеста у JVM-приложения нет;
  * - рукопожатие идёт с `platform = "windows"`, идентификатор установки — `win-<uuid>`;
- * - пушей нет: `handlePush` в desktop-варианте отсутствует. Догнать ленту при закрытом экране —
- *   [refresh]; открытый экран догоняет её сам;
+ * - пушей нет: `handlePush` в desktop-варианте отсутствует. Новые ответы при закрытом экране —
+ *   фоновый опрос [startBackgroundRefresh] (или разовый [refresh]) и [incomingMessages] /
+ *   [unreadCount]; открытый экран догоняет ленту сам;
  * - выход до `configure` живёт только в памяти процесса (хранилище появляется в `configure`).
  *
  * Потоки: `configure`, `identify`, `reset` и `preconnect` можно звать с любого потока. Их
@@ -139,12 +142,55 @@ object MeerBot {
         MeerBotCore.identify(token)
     }
 
+    /**
+     * Непрочитанные ответы поддержки: входящие (оператор или ассистент) новее последнего
+     * прочитанного. Прочитанным считается входящее, которое было в ленте, пока экран чата открыт и
+     * виден; открытие экрана обнуляет счётчик. Отметка хранится в хранилище SDK и переживает
+     * перезапуск, счётчик пересчитывается по загруженной ленте (до неё — 0). Если непрочитанных
+     * больше, чем SDK догружает при старте ленты (хвост + 3 страницы по 20), значение — нижняя
+     * граница. Один поток на процесс: подписываться можно до `configure`.
+     */
+    val unreadCount: StateFlow<Int> get() = MeerBotCore.unreadCount
+
+    /**
+     * Новые входящие, пришедшие, пока экран чата ЗАКРЫТ (или приложение в фоне), — для своего
+     * уведомления хоста. Каждое сообщение — ровно один раз: повторный догон и перезапуск его не
+     * повторят (SDK помнит последнее увиденное). При открытом и видимом экране событий нет — человек
+     * видит ответ сам. Без буфера повтора (replay = 0): события до подписки не доставляются.
+     * Первая лента после установки, обновления SDK или смены пользователя принимается за точку
+     * отсчёта — уже лежавшие в ней сообщения новыми не считаются.
+     */
+    val incomingMessages: SharedFlow<MeerBotIncoming> get() = MeerBotCore.incomingMessages
+
     /** Что сервер сделал с identity на последнем рукопожатии. */
     fun identityStatus(): IdentityStatus = MeerBotCore.identityStatus()
 
-    /** Привести ленту к серверной (экран закрыт, а хост знает, что пришёл ответ). */
+    /**
+     * Привести ленту к серверной при закрытом экране. Если сессии в этом процессе ещё нет, а у
+     * установки уже есть переписка, — рукопожатие и история; без переписки — ни одного запроса.
+     */
     fun refresh() {
         MeerBotCore.refresh()
+    }
+
+    /**
+     * Фоновый опрос новых ответов поддержки — замена пушей на desktop. Тик сразу, затем раз в
+     * [intervalSeconds] секунд (не чаще раза в 30 с). Каждый тик — тот же путь, что [refresh], и
+     * только если SDK настроен, у установки уже есть переписка и экран чата не открыт (открытый
+     * догоняет ленту сам); без переписки — ни одного сетевого запроса. Новые ответы приходят в
+     * [incomingMessages] и [unreadCount]. Сбой сети пишется в лог (`java.util.logging`, логгер
+     * `MeerBot`), следующая попытка — по расписанию, после серии сбоев пауза растёт вдвое (до
+     * 15 минут). Повторный вызов перезапускает опрос с новым интервалом; `configure`/`reset` его не
+     * останавливают — только [stopBackgroundRefresh].
+     */
+    @JvmOverloads
+    fun startBackgroundRefresh(intervalSeconds: Int = 120) {
+        MeerBotCore.startBackgroundRefresh(intervalSeconds)
+    }
+
+    /** Остановить фоновый опрос. Запрос в полёте долетит, но его результат ленту не тронет. */
+    fun stopBackgroundRefresh() {
+        MeerBotCore.stopBackgroundRefresh()
     }
 
     /**

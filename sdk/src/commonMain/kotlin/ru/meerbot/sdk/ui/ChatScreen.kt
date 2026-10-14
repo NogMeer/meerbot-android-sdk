@@ -69,6 +69,8 @@ import ru.meerbot.sdk.state.ChatController
 import ru.meerbot.sdk.state.ChatMessage
 import ru.meerbot.sdk.state.ChatMode
 import ru.meerbot.sdk.state.OutgoingAttachment
+import ru.meerbot.sdk.state.firstUnreadIndex
+import ru.meerbot.sdk.state.initialScrollIndex
 
 /**
  * Экран чата. Контракт совпадает с iOS ChatView.
@@ -204,17 +206,39 @@ fun ChatScreen(
     // с нуля, и мгновенный прыжок вниз там снова уместен.
     var didInitialScroll by remember { mutableStateOf(false) }
 
+    // Отметка прочитанного на момент открытия экрана: от неё — первое непрочитанное и
+    // разделитель «Новые сообщения». Фиксирована на время показа (см. ReadTracker.openAnchor).
+    val unreadAnchor by controller.unreadAnchor.collectAsState()
+    val firstUnreadId = remember(state.messages, unreadAnchor) {
+        firstUnreadIndex(state.messages, unreadAnchor).takeIf { it >= 0 }?.let { state.messages[it].id }
+    }
+
+    // Экран открылся на первом непрочитанном, а не внизу: новое сообщение не уводит читающего
+    // вниз, пока он сам не докрутит до конца или не напишет.
+    var holdUnreadPosition by remember { mutableStateOf(false) }
+    LaunchedEffect(listState, holdUnreadPosition) {
+        if (!holdUnreadPosition) return@LaunchedEffect
+        snapshotFlow { listState.canScrollForward }
+            .collect { canScroll -> if (!canScroll) holdUnreadPosition = false }
+    }
+
     // Ключ — ПОСЛЕДНЕЕ сообщение, а не размер ленты: подгрузка старых сверху меняет размер,
     // но не должна сбрасывать читающего историю вниз.
     LaunchedEffect(state.messages.lastOrNull()?.id, state.messages.lastOrNull()?.content) {
         if (state.messages.isEmpty()) return@LaunchedEffect
         val lastIndex = state.messages.size - 1
         if (didInitialScroll) {
+            if (holdUnreadPosition && state.messages.last().role != "user") return@LaunchedEffect
+            holdUnreadPosition = false
             listState.animateScrollToItem(lastIndex)
         } else {
             didInitialScroll = true
-            // Без анимации — экран должен ОТКРЫТЬСЯ внизу, а не доехать туда.
-            listState.scrollToItem(lastIndex)
+            // Без анимации — экран должен ОТКРЫТЬСЯ на месте, а не доехать туда. Место — первое
+            // непрочитанное входящее (если оно есть), иначе последнее сообщение. Отметка берётся
+            // из контроллера, а не из композиции: `start()` ставит её прямо перед этим кадром.
+            val target = initialScrollIndex(state.messages, controller.unreadAnchor.value)
+            holdUnreadPosition = target < lastIndex
+            listState.scrollToItem(target)
         }
     }
 
@@ -308,7 +332,13 @@ fun ChatScreen(
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
                     items(state.messages, key = { it.id }) { message ->
-                        MessageBubble(controller = controller, message = message, accent = accent)
+                        // Разделитель — внутри строки сообщения, а не отдельной строкой списка:
+                        // лишняя строка сдвигала бы индексы, к которым привязаны доскролл и
+                        // сдвиг под клавиатуру.
+                        Column {
+                            if (message.id == firstUnreadId) NewMessagesDivider(accent = accent)
+                            MessageBubble(controller = controller, message = message, accent = accent)
+                        }
                     }
                 }
                 // Статус подгрузки — поверх ленты, а не строкой списка: строка сдвигала бы
@@ -498,6 +528,26 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                 )
             }
         }
+    }
+}
+
+/** «Новые сообщения» над первым непрочитанным входящим. */
+@Composable
+private fun NewMessagesDivider(accent: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), color = accent.copy(alpha = 0.4f))
+        Text(
+            stringResource(Res.string.meerbot_new_messages),
+            modifier = Modifier.padding(horizontal = 12.dp),
+            color = accent,
+            style = MaterialTheme.typography.labelMedium,
+        )
+        HorizontalDivider(modifier = Modifier.weight(1f), color = accent.copy(alpha = 0.4f))
     }
 }
 

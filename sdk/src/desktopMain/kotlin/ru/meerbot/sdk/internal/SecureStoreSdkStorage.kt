@@ -26,6 +26,10 @@ internal class SecureStoreSdkStorage(
         write("storage") { store.put(hostKey(key), value) }
     }
 
+    override fun remove(key: String) {
+        write("storage") { store.remove(hostKey(key)) }
+    }
+
     override fun clear() {
         for (key in ALL_KEYS) write("storage") { store.remove(hostKey(key)) }
     }
@@ -148,6 +152,9 @@ internal class SecureStoreSdkStorage(
             KEY_PENDING_LOGOUT,
             KEY_IDENTITY_SEQ,
             KEY_IDENTITY_SUBJECT,
+            SdkStorage.KEY_LAST_READ_ID,
+            SdkStorage.KEY_LAST_SEEN_ID,
+            SdkStorage.KEY_HAS_CONVERSATION,
         )
 
         fun hostKey(key: String): String = HOST_KEY_PREFIX + key

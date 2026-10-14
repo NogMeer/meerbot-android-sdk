@@ -7,6 +7,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
 import ru.meerbot.sdk.internal.EarlyLogout
 import ru.meerbot.sdk.internal.MeerBotCore
@@ -173,6 +175,26 @@ object MeerBot {
         MeerBotCore.identify(token)
     }
 
+    /**
+     * Непрочитанные ответы поддержки: входящие (оператор или ассистент) новее последнего
+     * прочитанного. Прочитанным считается входящее, которое было в ленте, пока экран чата открыт и
+     * виден; открытие экрана обнуляет счётчик. Отметка хранится в хранилище SDK и переживает
+     * перезапуск, счётчик пересчитывается по загруженной ленте (до неё — 0). Если непрочитанных
+     * больше, чем SDK догружает при старте ленты (хвост + 3 страницы по 20), значение — нижняя
+     * граница. Один поток на процесс: подписываться можно до `configure`.
+     */
+    val unreadCount: StateFlow<Int> get() = MeerBotCore.unreadCount
+
+    /**
+     * Новые входящие, пришедшие, пока экран чата ЗАКРЫТ (или приложение в фоне), — для своего
+     * уведомления хоста. Каждое сообщение — ровно один раз: повторный догон и перезапуск его не
+     * повторят (SDK помнит последнее увиденное). При открытом и видимом экране событий нет — человек
+     * видит ответ сам. Без буфера повтора (replay = 0): события до подписки не доставляются.
+     * Первая лента после установки, обновления SDK или смены пользователя принимается за точку
+     * отсчёта — уже лежавшие в ней сообщения новыми не считаются.
+     */
+    val incomingMessages: SharedFlow<MeerBotIncoming> get() = MeerBotCore.incomingMessages
+
     /** Что сервер сделал с identity на последнем рукопожатии. */
     fun identityStatus(): IdentityStatus = MeerBotCore.identityStatus()
 
@@ -183,6 +205,11 @@ object MeerBot {
      * догоняет ленту сам, а уход в фон и возврат обрабатывает контроллер. Метод остаётся для
      * сценария, где экран ЗАКРЫТ: бэкенд интегратора получил вебхук `manager_reply`, разбудил
      * приложение пушем, и хост хочет, чтобы к моменту открытия чата лента была свежей.
+     *
+     * С 0.6.0 работает и в процессе, где чат ещё не открывали (процесс поднят пушем): если у
+     * установки уже есть переписка, SDK сам делает рукопожатие и читает историю; без переписки —
+     * ни одного запроса. Новые ответы при закрытом экране приходят в [incomingMessages] и
+     * [unreadCount].
      *
      * Своей отправки пушей у платформы нет: ответ менеджера уходит вебхуком на бэкенд
      * интегратора, и он же адресует пуш своему пользователю (по `external_user_id`).
@@ -263,6 +290,10 @@ internal class PrefsSdkStorage(private val prefs: SharedPreferences) : SdkStorag
 
     override fun putString(key: String, value: String) {
         prefs.edit().putString(key, value).apply()
+    }
+
+    override fun remove(key: String) {
+        prefs.edit().remove(key).apply()
     }
 
     override fun clear() {
