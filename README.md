@@ -154,7 +154,8 @@ fun main() {
   (SDK его не пробрасывает, пишет код в лог и держит значение в памяти), хранилище приватно для
   пользователя ОС. SDK пишет только ключи `meerbot_*` (`meerbot_visitor_uuid`,
   `meerbot_installation_id`, `meerbot_pending_logout`, `meerbot_identity_seq`,
-  `meerbot_identity_subject_hash`), и `reset()` стирает только их.
+  `meerbot_identity_subject_hash`, `meerbot_last_read_id`, `meerbot_last_seen_id`,
+  `meerbot_has_conversation`), и `reset()` стирает только их.
 - **Версию приложения даёт хост** — `MeerBotAppInfo(version, build)`: манифеста у JVM-приложения нет.
 - Рукопожатие идёт с `platform = "windows"`, `deviceToken` — стабильный идентификатор установки
   `win-<uuid>` (пуш-токена на desktop нет). Device-контекст: `appVersion`/`appBuild` от хоста,
@@ -162,7 +163,21 @@ fun main() {
 - Скрепка открывает системный `java.awt.FileDialog` — только по нажатию; «Фото и видео» фильтрует
   по расширениям изображений и видео, «Файл» — любой. Вложение открывается программой ОС по
   умолчанию (`java.awt.Desktop`) из временного каталога процесса.
-- Пушей нет: `handlePush` в desktop-варианте отсутствует, закрытый экран догоняет ленту `refresh()`.
+- Пушей нет: `handlePush` в desktop-варианте отсутствует. Вместо него — фоновый опрос:
+
+  ```kotlin
+  MeerBot.startBackgroundRefresh()                    // раз в 120 с (не чаще 30 с)
+  scope.launch {
+      MeerBot.incomingMessages.collect { msg ->       // ответ пришёл, пока чат закрыт
+          tray.displayMessage("Поддержка", msg.preview, TrayIcon.MessageType.INFO)
+      }
+  }
+  val unread by MeerBot.unreadCount.collectAsState() // бейдж на кнопке «Поддержка»
+  ```
+
+  Опрос не делает ни одного запроса, пока у установки нет переписки, и пропускает тики, пока
+  экран чата открыт (он догоняет ленту сам). Сбой сети — код в лог, следующая попытка по
+  расписанию. Разовый догон — `refresh()`.
 - Выход до `configure` живёт только в памяти процесса (хранилище появляется в `configure`).
 - Главный поток — поток событий Swing (`Dispatchers.Main` из `kotlinx-coroutines-swing`, его SDK
   приносит сам); методы `ChatController` — только с него.
@@ -249,6 +264,19 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
 план), звать `refresh()` на `ON_RESUME` не нужно. Чтобы не будить пользователя уведомлением о
 диалоге, который открыт у него на экране, сравните `conversation_id` из вебхука с
 `MeerBot.chatController()?.conversationId`.
+
+### Непрочитанные и новые ответы в приложении (с 0.6.0)
+
+- `MeerBot.unreadCount: StateFlow<Int>` — ответы поддержки новее последнего прочитанного
+  (прочитано — то, что было в ленте, пока экран чата открыт и виден; открытие экрана обнуляет).
+- `MeerBot.incomingMessages: SharedFlow<MeerBotIncoming>` — новый ответ, пришедший при
+  закрытом экране, ровно один раз (`id`, `preview` ≤ 200 символов, `author` `Operator`/`Assistant`,
+  `authorName`, `timestampMs`, `attachmentCount`). На Android его приносят `handlePush`/`refresh()`,
+  на desktop — `startBackgroundRefresh()`.
+- Экран чата открывается на первом непрочитанном с разделителем «Новые сообщения»; если
+  непрочитанных нет — внизу, как раньше.
+- Первая лента после установки, обновления SDK или смены пользователя — точка отсчёта: старые
+  сообщения новыми не считаются.
 
 Контракт вебхука — [meerbot.ru/docs/mobile-sdk/webhook](https://meerbot.ru/docs/mobile-sdk/webhook).
 
