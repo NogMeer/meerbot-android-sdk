@@ -1,11 +1,13 @@
-# MeerBot Android SDK
+# MeerBot SDK для Android и Windows (Kotlin Multiplatform)
 
-Экран чата с ИИ-ассистентом MeerBot внутри вашего Android-приложения: Compose-экран,
-потоковые ответы (SSE), подключение менеджера, догон истории после обрыва связи.
+Экран чата с ИИ-ассистентом MeerBot внутри вашего приложения: один Compose-экран для Android
+и для desktop (Windows, Compose Multiplatform), потоковые ответы (SSE), подключение менеджера,
+вложения, догон истории после обрыва связи.
 
-**Статус:** `0.2.9` — работает на собственном канале платформы (`mobile_app`): один
-ключ, свои эндпоинты, свой диалог на устройство; выход и смена пользователя отвязывают
-устройство. Не сделано: вложения, Play Integrity, cert pinning. См. [Границы](#границы-текущей-версии).
+**Статус:** `0.6.0` — Kotlin Multiplatform: таргеты `android` и `desktop` (JVM, Windows).
+Работает на собственном канале платформы (`mobile_app`): один ключ, свои эндпоинты, свой
+диалог на устройство; выход и смена пользователя отвязывают устройство. Не сделано: Play
+Integrity, cert pinning. См. [Границы](#границы-текущей-версии).
 
 Полная документация: [meerbot.ru/docs/mobile-sdk](https://meerbot.ru/docs/mobile-sdk).
 
@@ -25,24 +27,61 @@
 
 ## Требования
 
-- Android 7.0 (API 24) и выше
-- Kotlin 1.9+, Jetpack Compose (BOM 2024.02+), JDK 17 для сборки
+- **Kotlin 2.1+** (метаданные SDK собраны Kotlin 2.1.0), JDK 17 для сборки
+- Android: 7.0 (API 24) и выше; Jetpack Compose 1.7+ (BOM 2024.10+) или Compose
+  Multiplatform 1.7+
+- Desktop: Compose Multiplatform 1.7+ (`compose.desktop.currentOs` в приложении), JVM 17;
+  поддерживаемая ОС — Windows (на macOS/Linux собирается и работает, но сервер видит её как
+  `windows`)
 - Аккаунт в кабинете MeerBot с настроенным ассистентом
 
 ---
 
 ## Установка
 
+С 0.6.0 SDK публикуется тремя артефактами Kotlin Multiplatform (groupId `ru.meerbot` при
+локальной сборке):
+
+| artifactId | Что это |
+|---|---|
+| `sdk` | корневой модуль с Gradle module metadata: Gradle потребителя сам выбирает вариант (Android-AAR или desktop-JAR) |
+| `sdk-android` | AAR для Android |
+| `sdk-desktop` | JAR для JVM/desktop |
+
+Артефакты собирает **JitPack** — из зеркала `NogMeer/meerbot-android-sdk` по тегу версии,
+поэтому в `settings.gradle.kts` нужен репозиторий `https://jitpack.io`. У многомодульной
+публикации JitPack группа — `com.github.NogMeer.meerbot-android-sdk`, artifactId — как выше:
+
 ```kotlin
+// Android-приложение
 dependencies {
-    implementation("com.github.NogMeer:meerbot-android-sdk:0.2.9")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-android:0.6.0")
+}
+
+// Desktop (Compose Multiplatform, jvm)
+dependencies {
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-desktop:0.6.0")
+}
+
+// KMP-проект с обоими таргетами — корневой модуль в commonMain, вариант выберет Gradle
+commonMain.dependencies {
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk:0.6.0")
 }
 ```
 
-> Артефакт собирает **JitPack** — из зеркала по тегу версии, поэтому в `settings.gradle.kts`
-> нужен репозиторий `https://jitpack.io`. Локальная сборка артефакта
-> (`scripts/release-android-sdk.sh <версия>` → `sdk/build/repo`) осталась для отладки —
-> см. [Публикация](#публикация).
+> ⚠️ **Координаты JitPack для 0.6.0 предстоит подтвердить пробной публикацией.** До 0.5.0
+> публикация была одна, и JitPack отдавал её как `com.github.NogMeer:meerbot-android-sdk:X.Y.Z`.
+> Для нескольких публикаций документация JitPack обещает схему
+> `com.github.<User>.<Repo>:<artifactId>:<tag>` (и агрегат `com.github.<User>:<Repo>:<tag>`),
+> но поддержку Gradle module metadata у KMP-публикаций описывает лишь частично. Прямые
+> `sdk-android` / `sdk-desktop` от metadata не зависят и надёжнее корневого `sdk`. Проверить
+> после первого тега: открыть `https://jitpack.io/#NogMeer/meerbot-android-sdk/0.6.0` и лог
+> сборки — какие артефакты JitPack нашёл в `~/.m2`. Если `content { includeGroup(...) }` у
+> потребителя сужен до `com.github.NogMeer`, расширьте его на `com.github.NogMeer.meerbot-android-sdk`.
+>
+> Локальная сборка артефактов (`./gradlew :sdk:publishToMavenLocal` или
+> `:sdk:publishAllPublicationsToBuildDirRepository` → `sdk/build/repo`) — для отладки, см.
+> [Публикация](#публикация).
 
 ---
 
@@ -88,6 +127,46 @@ class SupportActivity : ComponentActivity() {
 
 Экран берёт цвета из `MaterialTheme.colorScheme` хост-приложения — светлая и тёмная темы и
 Material You работают сами. Акцент переопределяется: `MeerBot.ChatScreen(primaryColor = …)`.
+
+### Desktop (Windows)
+
+```kotlin
+fun main() {
+    MeerBot.configure(
+        apiKey = "pk_live_…",
+        secureStore = AppSecretsStore,                 // ваше хранилище секретов, см. ниже
+        appInfo = MeerBotAppInfo(version = "1.4.2", build = "142"),
+    )
+    application {
+        Window(onCloseRequest = ::exitApplication, title = "Поддержка") {
+            MaterialTheme { MeerBot.ChatScreen(showHeader = false) }
+        }
+    }
+}
+```
+
+Экран тот же, что на Android. Отличия desktop-варианта:
+
+- **Хранилище секретов даёт хост** — `MeerBotSecureStore { get(key); put(key, value); remove(key) }`.
+  SDK не реализует DPAPI/Credential Manager сам и не тянет JNA: передайте тот же механизм,
+  которым приложение хранит свои токены. Контракт: `put`/`remove` надёжны к возврату (выход
+  пользователя обязан пережить убийство процесса), реализация потокобезопасна, сбой — исключением
+  (SDK его не пробрасывает, пишет код в лог и держит значение в памяти), хранилище приватно для
+  пользователя ОС. SDK пишет только ключи `meerbot_*` (`meerbot_visitor_uuid`,
+  `meerbot_installation_id`, `meerbot_pending_logout`, `meerbot_identity_seq`,
+  `meerbot_identity_subject_hash`), и `reset()` стирает только их.
+- **Версию приложения даёт хост** — `MeerBotAppInfo(version, build)`: манифеста у JVM-приложения нет.
+- Рукопожатие идёт с `platform = "windows"`, `deviceToken` — стабильный идентификатор установки
+  `win-<uuid>` (пуш-токена на desktop нет). Device-контекст: `appVersion`/`appBuild` от хоста,
+  `model` = `os.name` (`Windows 11`), `osVersion` = `os.version`, `locale`, `timezone`.
+- Скрепка открывает системный `java.awt.FileDialog` — только по нажатию; «Фото и видео» фильтрует
+  по расширениям изображений и видео, «Файл» — любой. Вложение открывается программой ОС по
+  умолчанию (`java.awt.Desktop`) из временного каталога процесса.
+- Пушей нет: `handlePush` в desktop-варианте отсутствует, закрытый экран догоняет ленту `refresh()`.
+- Выход до `configure` живёт только в памяти процесса (хранилище появляется в `configure`).
+- Главный поток — поток событий Swing (`Dispatchers.Main` из `kotlinx-coroutines-swing`, его SDK
+  приносит сам); методы `ChatController` — только с него.
+- Логи — `java.util.logging`, логгер `MeerBot`.
 
 ### Вход пользователя (verified identity)
 
@@ -144,9 +223,14 @@ controller.conversationId                        // непрозрачен, то
 
 ### Строки и локализация
 
-Все тексты экрана — ресурсы с префиксом `meerbot_` (`values` — русский, `values-en` —
-английский). Любую строку можно переопределить, объявив ресурс с тем же именем в своём
-приложении.
+Все тексты экрана — ресурсы Compose Multiplatform с префиксом `meerbot_` (`values` — русский,
+`values-en` — английский), едут внутри артефактов SDK. ⚠️ С 0.6.0 переопределить строку
+Android-ресурсом с тем же именем **нельзя**: CMP-ресурсы механизма перекрытия не имеют.
+
+Текст ошибки для своего UI — `ChatError.messageRes` / `MeerBotError.messageRes` типа
+`org.jetbrains.compose.resources.StringResource` (до 0.6.0 — `@StringRes Int`): в Compose —
+`stringResource(error.messageRes)` из `org.jetbrains.compose.resources`, вне Compose —
+`getString(error.messageRes)` (suspend).
 
 ---
 
@@ -182,8 +266,9 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
 | Идентификация | `identify(token)` — подпись вашего бэкенда, статус наружу; `identify(null)` — выход |
 | Сброс | `MeerBot.reset()` — установка, визитор, лента, токены и неотправленный выход на устройстве |
 
-Идентификатор установки и `visitorUuid` хранятся в `EncryptedSharedPreferences`; JWT живёт
-только в памяти — 15 минут, обновляется рукопожатием.
+Идентификатор установки и `visitorUuid` хранятся в `EncryptedSharedPreferences` (Android) или
+в `MeerBotSecureStore` хоста (desktop); JWT живёт только в памяти — 15 минут, обновляется
+рукопожатием.
 
 ⚠️ Диалог привязан к **установке приложения**: `MeerBot.reset()` и переустановка начинают
 переписку с чистого листа, прежняя останется на старом идентификаторе.
@@ -192,23 +277,29 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
 
 ## Границы текущей версии
 
-- **Вложения** не поддержаны — только текст.
 - **Play Integrity / cert pinning** — не реализованы; на бэкенде проверка аттестации тоже
   заглушка (`/api/v1/mobile/attestation` принимает любой непустой токен).
 - **Приветствие и заголовок канала** рукопожатие не отдаёт — экран показывает свой дефолт.
 - **`ChatMode.Closed`** блокирует ввод; режим приходит вместе с историей.
-- Своего Maven у нас нет — артефакт собирает JitPack из зеркала по тегу версии.
+- Своего Maven у нас нет — артефакты собирает JitPack из зеркала по тегу версии.
+- **Desktop:** пушей нет; выход до `configure` не переживает процесс; поддержка ОС заявлена
+  только для Windows (`platform = "windows"` на любой ОС).
 
 ---
 
 ## Разработка
 
 ```bash
-./gradlew :sdk:assembleRelease            # сборка библиотеки
-./gradlew :sdk:testDebugUnitTest          # unit-тесты
-./gradlew :sdk:connectedDebugAndroidTest  # тесты экрана на устройстве/эмуляторе
-./gradlew :demo:installDebug              # демо-приложение
+./gradlew :sdk:assembleRelease :sdk:desktopJar      # сборка библиотеки (Android и desktop)
+./gradlew :sdk:testDebugUnitTest :sdk:desktopTest   # unit-тесты на обоих таргетах
+./gradlew :sdk:compileDebugAndroidTestKotlinAndroid # компиляция тестов экрана
+./gradlew :sdk:connectedDebugAndroidTest            # тесты экрана на устройстве/эмуляторе
+./gradlew :sdk:publishToMavenLocal                  # все публикации (sdk, sdk-android, sdk-desktop)
+./gradlew :demo:installDebug                        # демо-приложение
 ```
+
+Общие тесты (`commonTest`) гоняются на ОБОИХ таргетах; завязанные на Android-фейки
+(`SharedPreferences`) — в `androidUnitTest`, desktop-специфика — в `desktopTest`.
 
 Тесты не ходят в интернет: транспорт подменяется `MockWebServer`, который умеет отдавать
 SSE кусками и рвать соединение посреди потока. Инструментальные тесты проверяют то, что
@@ -220,19 +311,25 @@ unit-тесты не видят: что экран действительно п
 ### Структура
 
 ```
-sdk/src/main/kotlin/ru/meerbot/sdk/
-  MeerBot.kt                        публичный фасад
-  internal/                         очередь главного потока, выход до configure (androidx.startup)
+sdk/src/commonMain/kotlin/ru/meerbot/sdk/      общий код (оба таргета — JVM: OkHttp, java.*)
+  internal/MeerBotCore.kt           состояние и порядок операций SDK (за обоими фасадами MeerBot)
+  internal/                         очередь главного потока, отметки раннего выхода, хранилище, лог
   network/MeerBotConfiguration.kt   ключ, адрес платформы, статусы identity
   network/ApiClient.kt              рукопожатие, JWT, SSE-поток, история, выход
+  network/ClientPlatform.kt         поле platform и device-контекст рукопожатия
   network/IdentityCoordinator.kt    что значит очередной identify: вход, обновление, смена, выход
   network/SseReader.kt              построчный разбор event-stream
   network/ChatStreamEvent.kt        отображение событий сервера в типы SDK
   network/MeerBotError.kt           коды отказов канала и тексты для пользователя
   state/ChatController.kt           поведение: отправка, обрыв, повтор, догон истории
   state/ChatStore.kt                наблюдаемое состояние экрана
-  ui/                               Compose: ChatScreen, NotConfiguredScreen
-demo/                               демо-приложение (аналог Example у iOS)
+  ui/                               Compose: ChatScreen, NotConfiguredScreen; PlatformUi — expect
+sdk/src/commonMain/composeResources/ строки (values — ru, values-en)
+sdk/src/androidMain/                MeerBot (Context), prefs/Keystore, androidx.startup, Photo Picker,
+                                    FileProvider, Toast, device-контекст из PackageInfo
+sdk/src/desktopMain/                MeerBot (MeerBotSecureStore, MeerBotAppInfo), FileDialog,
+                                    java.awt.Desktop, Skia-декодирование, EDT
+demo/                               демо-приложение Android (аналог Example у iOS)
 ```
 
 ### Публикация
@@ -243,9 +340,14 @@ demo/                               демо-приложение (аналог 
 JitPack.
 
 ```bash
-scripts/release-android-sdk-mirror.sh 0.2.9 --dry-run   # ручной аналог публикации, только проверки
-scripts/release-android-sdk.sh 0.2.9                    # собрать артефакт локально в sdk/build/repo
+scripts/release-android-sdk-mirror.sh 0.6.0 --dry-run   # ручной аналог публикации, только проверки
+scripts/release-android-sdk.sh 0.6.0                    # собрать артефакт локально в sdk/build/repo
 ```
+
+> ⚠️ `scripts/release-android-sdk.sh` до 0.5.0 публиковал единственную публикацию
+> (`publishReleasePublicationToBuildDirRepository`) — у KMP такой задачи нет, нужна
+> `:sdk:publishAllPublicationsToBuildDirRepository`. Скрипт лежит вне `mobile-sdk-android` и
+> правится отдельно.
 
 ### Контракт с бэкендом
 

@@ -4,6 +4,60 @@
 [semver](https://semver.org/lang/ru/). До `1.0.0` минорная версия может ломать API
 (см. `docs/mobile-sdk/versioning.md`).
 
+## [0.6.0] — 2026-10-15
+
+SDK целиком переведён на **Kotlin Multiplatform**: один код и один Compose-экран для Android и
+desktop (Windows/JVM). Мажорная для 0.x версия — ломает сборку и координаты.
+
+### ⚠️ Ломающие изменения
+- **Kotlin 2.1+ и Compose Multiplatform.** SDK собран Kotlin 2.1.0 с плагином
+  `org.jetbrains.kotlin.plugin.compose`, UI — Compose Multiplatform 1.7.3 (на Android это
+  Jetpack Compose 1.7). Приложение на Kotlin 1.9 / Compose compiler 1.5 SDK не подключит.
+- **Координаты артефактов.** Вместо одной публикации `ru.meerbot:sdk` (AAR) — три:
+  `sdk` (корневой модуль с Gradle module metadata), `sdk-android` (AAR), `sdk-desktop` (JAR).
+  На JitPack ожидаются `com.github.NogMeer.meerbot-android-sdk:sdk-android:0.6.0` и
+  `…:sdk-desktop:0.6.0` (подтверждается первой публикацией, см. README «Установка»).
+- **Текст ошибки — `StringResource`, а не `@StringRes Int`.** `MeerBotError.messageRes` и
+  `ChatError.messageRes` теперь `org.jetbrains.compose.resources.StringResource`: строки SDK
+  стали ресурсами Compose Multiplatform. В Compose — `stringResource(error.messageRes)` из
+  `org.jetbrains.compose.resources`, вне Compose — `getString(error.messageRes)`. Код, который
+  только показывает экран SDK, не меняется.
+- **Строки SDK больше нельзя переопределить** Android-ресурсом с тем же именем (`meerbot_*`):
+  у CMP-ресурсов механизма перекрытия нет. Тексты «не настроен» теперь без сигнатуры
+  `configure(context, apiKey)` — они общие для платформ.
+- `ApiClient(config, visitorUuid, installationId, httpClient, appContext)` на Android — теперь
+  функция с тем же именем (класс живёт в общем коде, где нет `Context`). Kotlin-вызовы не
+  меняются; Java-код `new ApiClient(…, context)` больше не компилируется.
+
+### Добавлено
+- **Desktop-таргет (`jvm("desktop")`, Windows).** `MeerBot.configure(apiKey, secureStore, appInfo, baseUrl)`
+  и `configure(configuration, secureStore, httpClient)`, тот же `MeerBot.ChatScreen(...)`,
+  `identify`, `identityStatus`, `preconnect`, `refresh`, `reset`, `chatController()`.
+  - `MeerBotSecureStore { get; put; remove }` — хранилище секретов даёт хост (SDK не
+    реализует DPAPI и не тянет JNA); SDK пишет только ключи `meerbot_*`, `reset()` стирает
+    только их; сбой хранилища не роняет хост — код в лог, значение в памяти.
+  - `MeerBotAppInfo(version, build)` — версия приложения для device-контекста.
+  - Рукопожатие: `platform = "windows"` (не маскировка под Android), `deviceToken` —
+    `win-<uuid>`, device-контекст `appVersion`/`appBuild` (от хоста), `model` = `os.name`,
+    `osVersion` = `os.version`, `locale`, `timezone`. ⚠️ Нужен сервер, принимающий
+    `platform: "windows"` в `/api/v1/mobile/register`.
+  - Вложения: системный `java.awt.FileDialog` только по нажатию скрепки («Фото и видео» —
+    фильтр по расширениям изображений и видео), открытие файла программой ОС по умолчанию,
+    превью картинок через Skia. Уведомления — плашкой поверх ленты.
+  - Пушей нет: `handlePush` в desktop-варианте отсутствует.
+  - Главный поток — Swing EDT (`kotlinx-coroutines-swing` приезжает с SDK).
+
+### Изменено
+- Логика `MeerBot` (очередь главного потока, ранний выход, identity, reset) вынесена в общий
+  `MeerBotCore`; Android-`MeerBot` — фасад с прежним публичным API (`configure(context, …)`,
+  `ChatScreen`, `identify`, `identityStatus`, `preconnect`, `refresh`, `handlePush`, `reset`,
+  `chatController`, `VERSION`, `API_BASE_URL`). Поведение на Android прежнее.
+- Имя временного файла вложения очищается строже на обеих платформах (без `\`, `..` и символов,
+  запрещённых в Windows).
+- Иконка «Отправить» — `Icons.AutoMirrored.Filled.Send` (зеркалится в RTL).
+- `okhttp`, `kotlinx-coroutines-core`, Compose `runtime`/`ui` и `components-resources` —
+  `api`-зависимости: их типы стоят в публичных сигнатурах.
+
 ## [0.5.0] — 2026-10-08
 
 ### Изменено
