@@ -58,6 +58,12 @@ desktop (Windows/JVM). Мажорная для 0.x версия — ломает
 - `okhttp`, `kotlinx-coroutines-core`, Compose `runtime`/`ui` и `components-resources` —
   `api`-зависимости: их типы стоят в публичных сигнатурах.
 
+### Исправлено
+- **Слияние манифеста с хостом, у которого есть свой `FileProvider`.** С 0.4.0 SDK объявлял
+  провайдер вложений самим `androidx.core.content.FileProvider`, и у приложения со своим
+  провайдером того же класса сборка падала на `processMainManifest` (разные `authorities` и
+  `FILE_PROVIDER_PATHS`). Теперь у SDK свой подкласс `ru.meerbot.sdk.internal.MeerBotFileProvider`.
+
 ## [0.5.0] — 2026-10-08
 
 ### Изменено
