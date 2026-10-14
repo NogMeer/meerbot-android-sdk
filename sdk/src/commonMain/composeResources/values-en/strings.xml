@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="meerbot_chat_title">Support</string>
+    <string name="meerbot_close">Close chat</string>
+    <string name="meerbot_send">Send</string>
+    <string name="meerbot_input_hint">Message…</string>
+    <string name="meerbot_input_hint_closed">Conversation closed</string>
+    <string name="meerbot_empty_greeting">Hi! How can we help?</string>
+    <string name="meerbot_connecting">Connecting…</string>
+    <string name="meerbot_typing">%1$s is typing…</string>
+    <string name="meerbot_retry">Retry</string>
+    <string name="meerbot_not_delivered">Not delivered</string>
+    <string name="meerbot_messages_list">Chat messages</string>
+    <string name="meerbot_message_from_you">Your message</string>
+    <string name="meerbot_message_from_bot">Support message</string>
+    <string name="meerbot_err_not_configured">Chat is not configured. Call MeerBot.configure(…).</string>
+    <string name="meerbot_err_key_invalid">Invalid or revoked app key.</string>
+    <string name="meerbot_err_channel_off">The channel is disabled in the dashboard.</string>
+    <string name="meerbot_err_quota">The chat is temporarily unavailable. Try again later.</string>
+    <string name="meerbot_err_conv_cap">Monthly conversation limit reached.</string>
+    <string name="meerbot_err_rate_limited">Too many messages. Try again in a minute.</string>
+    <string name="meerbot_err_session_expired">Session expired. Reopen the chat.</string>
+    <string name="meerbot_err_server">Server is unavailable. Please try again.</string>
+    <string name="meerbot_err_network">No connection to the server. Check the internet and retry.</string>
+    <string name="meerbot_err_ai_unavailable">AI is temporarily unavailable. Please try again.</string>
+    <string name="meerbot_err_stream_broken">Connection interrupted. Please try again.</string>
+    <string name="meerbot_err_message_too_long">The message is too long.</string>
+    <string name="meerbot_err_identity_required">Sign in to the app to use the chat.</string>
+    <string name="meerbot_err_invalid_response">Unexpected server response.</string>
+    <string name="meerbot_err_cancelled">The request failed. Please try again.</string>
+    <string name="meerbot_err_session_lost">The session is no longer valid. Reopen the chat.</string>
+    <string name="meerbot_err_generation_in_progress">The reply is still being prepared. Try again shortly.</string>
+
+    <string name="meerbot_not_configured_title">MeerBot is not configured</string>
+    <string name="meerbot_not_configured_body">Call MeerBot.configure(…) on app start.</string>
+
+    <!-- Attachments -->
+    <string name="meerbot_attach">Attach file</string>
+    <string name="meerbot_attach_media">Photo &amp; video</string>
+    <string name="meerbot_attach_file">File</string>
+    <string name="meerbot_attach_remove">Remove attachment</string>
+    <string name="meerbot_attach_limit">You can attach up to %1$d files</string>
+    <string name="meerbot_attach_read_failed">Could not read the file. Please try again.</string>
+    <string name="meerbot_attachment_generic">Attachment</string>
+    <string name="meerbot_attachment_image">Image</string>
+    <string name="meerbot_attachment_file">File: %1$s</string>
+    <string name="meerbot_attachment_download_failed">Could not download the file. Please try again.</string>
+    <string name="meerbot_attachment_no_viewer">No app available to open this file.</string>
+    <string name="meerbot_loading_older">Loading earlier messages…</string>
+    <string name="meerbot_older_failed">Couldn’t load earlier messages</string>
+</resources>

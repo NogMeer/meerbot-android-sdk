@@ -1,7 +1,8 @@
-// Корень Gradle-проекта Android SDK.
+// Корень Gradle-проекта MeerBot SDK (Kotlin Multiplatform: Android + Windows/JVM desktop).
 //
 // Проект намеренно автономен от монорепо: `mobile-sdk-android` уезжает потребителю как
-// Maven-артефакт `ru.meerbot:sdk`, а не как папка внутри agentbot-platform.
+// Maven-артефакты `ru.meerbot:sdk` (+ `sdk-android`, `sdk-desktop`), а не как папка внутри
+// agentbot-platform. Имя каталога и зеркала историческое — desktop живёт здесь же.
 
 pluginManagement {
     repositories {
