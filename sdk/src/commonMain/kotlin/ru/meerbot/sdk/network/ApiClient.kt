@@ -1,5 +1,6 @@
 package ru.meerbot.sdk.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -681,17 +683,37 @@ class ApiClient internal constructor(
         text: String,
         clientMessageId: String?,
         uploadIds: List<String>,
-    ): Flow<ChatStreamEvent> = flow {
-        runStream(
-            text = text,
-            clientMessageId = clientMessageId,
-            uploadIds = uploadIds,
-            allowReauthorize = true,
-            allowUnavailableRetry = true,
-            collector = this,
-            startedIn = currentGeneration(),
-        )
-    }.flowOn(Dispatchers.IO)
+    ): Flow<ChatStreamEvent> = flow<StreamSignal> {
+        // Ошибка — последним элементом того же канала, а не исключением из `flowOn`: упавший
+        // апстрим `flowOn` отменяет сборщика, и кадры, уже лежащие в буфере, пропадают. Занятый
+        // главный поток терял так при обрыве хвост ответа и даже `meta` с подтверждением приёма.
+        try {
+            runStream(
+                text = text,
+                clientMessageId = clientMessageId,
+                uploadIds = uploadIds,
+                allowReauthorize = true,
+                allowUnavailableRetry = true,
+                collector = { event -> emit(StreamSignal.Event(event)) },
+                startedIn = currentGeneration(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            emit(StreamSignal.Failed(e))
+        }
+    }.flowOn(Dispatchers.IO).transform { signal ->
+        when (signal) {
+            is StreamSignal.Event -> emit(signal.event)
+            is StreamSignal.Failed -> throw signal.error
+        }
+    }
+
+    /** Элемент потока между IO и сборщиком: кадр либо ошибка, пришедшая после всех кадров. */
+    private sealed class StreamSignal {
+        class Event(val event: ChatStreamEvent) : StreamSignal()
+        class Failed(val error: Throwable) : StreamSignal()
+    }
 
     private fun currentGeneration(): Int = synchronized(sessionLock) { generation }
 

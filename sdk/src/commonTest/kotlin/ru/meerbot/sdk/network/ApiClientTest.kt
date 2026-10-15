@@ -3,6 +3,7 @@ package ru.meerbot.sdk.network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -833,21 +834,37 @@ class ApiClientTest {
         assertEquals(Res.string.meerbot_err_quota, error.messageRes)
     }
 
+    /**
+     * Сборщик медленнее сети (занятый главный поток): к обрыву кадры уже прочитаны и ждут в
+     * буфере `flowOn`. Они обязаны дойти до ошибки — раньше упавший апстрим отменял сборщика,
+     * и буфер пропадал вместе с хвостом ответа.
+     */
     @Test
     fun `обрыв посреди потока не теряет полученное`() = runBlocking {
         server.enqueue(registerResponse())
+        // MockWebServer отдаёт половину тела и рвёт соединение: значимые кадры — в первой
+        // половине, дальше заполнитель.
         server.enqueue(
-            sse("data: {\"choices\":[{\"delta\":{\"content\":\"нача\"}}]}\n\n")
-                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+            sse(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"на\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ча\"}}]}\n\n" +
+                    "event: heartbeat\ndata: {}\n\n".repeat(40)
+            ).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
         )
 
         val received = mutableListOf<ChatStreamEvent>()
         val error = runCatching {
-            client().sendMessage("привет").collect { received += it }
+            client().sendMessage("привет").collect {
+                received += it
+                delay(20)
+            }
         }.exceptionOrNull()
 
         assertTrue("ожидали сетевую ошибку, получили $error", error is MeerBotError.Network)
-        assertTrue(received.isEmpty() || received.first() is ChatStreamEvent.ContentDelta)
+        assertEquals(
+            listOf("на", "ча"),
+            received.filterIsInstance<ChatStreamEvent.ContentDelta>().map { it.text },
+        )
     }
 
     @Test
