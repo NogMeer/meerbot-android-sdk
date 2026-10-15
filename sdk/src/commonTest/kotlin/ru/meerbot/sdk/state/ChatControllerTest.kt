@@ -1,7 +1,6 @@
 package ru.meerbot.sdk.state
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -26,6 +25,7 @@ import ru.meerbot.sdk.resources.*
 import ru.meerbot.sdk.network.ApiClient
 import ru.meerbot.sdk.network.MeerBotConfiguration
 import ru.meerbot.sdk.testing.ScriptedDispatcher
+import ru.meerbot.sdk.testing.TestMainThread
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -55,13 +55,14 @@ private const val DAY_MS = 24 * 60 * 60 * 1000L
 class ChatControllerTest {
 
     private lateinit var server: MockWebServer
+    private val main = TestMainThread()
     private lateinit var scope: CoroutineScope
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope = CoroutineScope(SupervisorJob() + main.dispatcher)
     }
 
     @After
@@ -69,6 +70,7 @@ class ChatControllerTest {
         ChatController.managerPollIntervalMs = 6_000L
         ChatController.idlePollIntervalMs = 12_000L
         scope.cancel()
+        main.close()
         server.shutdown()
     }
 
@@ -120,7 +122,7 @@ class ChatControllerTest {
         server.enqueue(register())
         server.enqueue(history(mode = mode, messages = messages, hasMore = hasMore))
         val controller = controller(client)
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         return controller
     }
@@ -161,7 +163,7 @@ class ChatControllerTest {
         val controller = started(messages = listOf(row(8), row(9), row(10)).joinToString(","), hasMore = true)
         server.enqueue(history(messages = listOf(row(6), row(7)).joinToString(","), hasMore = false))
 
-        controller.loadOlder()
+        main.run { controller.loadOlder() }
         await(controller) { !it.loadingOlder && it.messages.size == 5 }
 
         val state = controller.state.value
@@ -180,7 +182,7 @@ class ChatControllerTest {
         val controller = started(messages = listOf(row(8), row(9), row(10)).joinToString(","), hasMore = true)
         server.enqueue(MockResponse().setResponseCode(500).setBody("{}"))
 
-        controller.loadOlder()
+        main.run { controller.loadOlder() }
         await(controller) { it.olderFailed }
 
         val state = controller.state.value
@@ -195,7 +197,7 @@ class ChatControllerTest {
 
         // Отказ синхронный: запрос не запускается вовсе (поллинг живёт в той же области,
         // поэтому «дождаться простоя» здесь нечем — проверяем сразу после вызова).
-        controller.loadOlder()
+        main.run { controller.loadOlder() }
 
         assertTrue(!controller.state.value.loadingOlder)
         assertEquals(2, server.requestCount)
@@ -223,7 +225,7 @@ class ChatControllerTest {
             ),
         )
 
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.messages.any { m -> m.content == "я тут" } }
 
         assertEquals("/api/v1/mobile/register", server.takeRequest().path)
@@ -245,7 +247,7 @@ class ChatControllerTest {
             )
         )
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { !it.sending && it.messages.size == 2 }
         val state = controller.state.value
@@ -267,10 +269,12 @@ class ChatControllerTest {
         )
         server.enqueue(sse(metaFrame + "data: {\"choices\":[{\"delta\":{\"content\":\"вижу\"}}]}\n\ndata: [DONE]\n\n"))
 
-        controller.send(
-            "смотрите",
-            listOf(OutgoingAttachment(byteArrayOf(1, 2, 3), "a.png", "image/png")),
-        )
+        main.run {
+            controller.send(
+                "смотрите",
+                listOf(OutgoingAttachment(byteArrayOf(1, 2, 3), "a.png", "image/png")),
+            )
+        }
 
         await(controller) { !it.sending && it.messages.any { m -> m.content == "вижу" } }
         // Оптимистичная строка пользователя несёт ЛОКАЛЬНОЕ вложение (рисуется из кэша).
@@ -296,10 +300,12 @@ class ChatControllerTest {
         val controller = started()
         server.enqueue(MockResponse().setResponseCode(415).setBody("""{"error":{"code":"mime_not_allowed","message":"no"}}"""))
 
-        controller.send(
-            "файл",
-            listOf(OutgoingAttachment(byteArrayOf(9), "bad.exe", "application/octet-stream")),
-        )
+        main.run {
+            controller.send(
+                "файл",
+                listOf(OutgoingAttachment(byteArrayOf(9), "bad.exe", "application/octet-stream")),
+            )
+        }
 
         await(controller) { it.retryable != null }
         val state = controller.state.value
@@ -320,7 +326,7 @@ class ChatControllerTest {
                 .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
         )
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         // Ждём именно `retryable`, а не баннер ошибки: `handleFailure` ставит ошибку СРАЗУ,
         // а пометку недоставленного и текст для повтора — только после сверки с сервером.
@@ -340,12 +346,12 @@ class ChatControllerTest {
     fun `обрыв до открытия диалога историю не запрашивает`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         dispatcher.clearArrivals()
         dispatcher.streamFallback = { ScriptedDispatcher.error(502, "bad_gateway") }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { it.retryable != null }
         assertEquals(0, dispatcher.historyArrivalCount())
@@ -360,10 +366,10 @@ class ChatControllerTest {
                 .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
         )
         server.enqueue(sse("data: {\"choices\":[{\"delta\":{\"content\":\"готово\"}}]}\n\ndata: [DONE]\n\n"))
-        controller.send("привет")
+        main.run { controller.send("привет") }
         await(controller) { it.retryable != null }
 
-        controller.retry()
+        main.run { controller.retry() }
 
         await(controller) { !it.sending && it.messages.any { m -> m.content == "готово" } }
         val state = controller.state.value
@@ -383,29 +389,29 @@ class ChatControllerTest {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val api = apiClient()
         val controller = controller(api)
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         api.rememberConversationId(3)
         dispatcher.streamFallback = { ScriptedDispatcher.error(502, "bad_gateway") }
-        controller.send("привет")
+        main.run { controller.send("привет") }
         await(controller) { it.retryable != null }
 
         dispatcher.historyFallback = {
             ScriptedDispatcher.history(messages = """{"id":7,"role":"user","content":"привет","createdAt":"${iso()}"}""")
         }
-        controller.refresh()
+        main.run { controller.refresh() }
         await(controller) { s -> s.messages.single { it.role == "user" }.serverId == 7L }
         assertNull(controller.state.value.retryable)
 
         dispatcher.clearArrivals()
-        controller.store.setRetryable("привет")
-        controller.retry()
+        main.run { controller.store.setRetryable("привет") }
+        main.run { controller.retry() }
 
         val state = controller.state.value
         assertTrue(!state.sending)
         assertNull(state.retryable)
         assertEquals(1, state.messages.count { it.role == "user" })
-        controller.stop()
+        main.run { controller.stop() }
         awaitControllerIdle()
         assertEquals(0, dispatcher.streamArrivalCount())
     }
@@ -415,20 +421,20 @@ class ChatControllerTest {
     fun `повтор недоставленного отправляет его ровно один раз`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         dispatcher.streamFallback = { ScriptedDispatcher.error(502, "bad_gateway") }
-        controller.send("привет")
+        main.run { controller.send("привет") }
         await(controller) { it.retryable != null }
 
         dispatcher.clearArrivals()
         val gate = dispatcher.gateNextStream(ScriptedDispatcher.sse(answerStream))
-        controller.retry()
-        controller.retry()
+        main.run { controller.retry() }
+        main.run { controller.retry() }
         assertEquals("привет", JSONObject(dispatcher.awaitStream().body.readUtf8()).getString("message"))
         gate.countDown()
         await(controller) { s -> !s.sending && s.messages.any { it.content == "Здравствуйте" } }
-        controller.stop()
+        main.run { controller.stop() }
         awaitControllerIdle()
 
         assertEquals(0, dispatcher.streamArrivalCount())
@@ -450,7 +456,7 @@ class ChatControllerTest {
             )
         )
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         // Ждём итог сверки, а не появление серверного ответа: слияние истории и уборка
         // недописанного пузыря («нача») — два шага, и между ними в ленте три строки.
@@ -508,7 +514,7 @@ class ChatControllerTest {
     fun `в закрытом диалоге отправка не уходит`() {
         val controller = started(mode = "closed")
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         assertEquals(ChatMode.Closed, controller.state.value.mode)
         assertTrue(controller.state.value.messages.isEmpty())
@@ -528,7 +534,7 @@ class ChatControllerTest {
             )
         )
 
-        controller.refresh()
+        main.run { controller.refresh() }
 
         await(controller) { it.messages.any { m -> m.content == "вам ответил менеджер" } }
         assertEquals(ChatMode.Human, controller.state.value.mode)
@@ -550,7 +556,7 @@ class ChatControllerTest {
         assertEquals(1, controller.state.value.messages.size)
 
         api.logout()
-        controller.resetForIdentityChange()
+        main.run { controller.resetForIdentityChange() }
 
         assertTrue(controller.state.value.messages.isEmpty())
         assertTrue(!controller.state.value.ready)
@@ -570,11 +576,11 @@ class ChatControllerTest {
     @Test
     fun `приветствие хоста переживает смену пользователя`() {
         val controller = started(messages = previousUserMessage)
-        controller.store.setGreeting("Чем помочь?")
-        controller.setDraft("черновик прежнего")
-        controller.stop()
+        main.run { controller.store.setGreeting("Чем помочь?") }
+        main.run { controller.setDraft("черновик прежнего") }
+        main.run { controller.stop() }
 
-        controller.resetForIdentityChange()
+        main.run { controller.resetForIdentityChange() }
 
         val state = controller.state.value
         assertEquals("Чем помочь?", state.greeting)
@@ -586,12 +592,12 @@ class ChatControllerTest {
     fun `смена пользователя при закрытом экране не ходит в сеть`() {
         val api = apiClient()
         val controller = started(messages = previousUserMessage, client = api)
-        controller.stop()
+        main.run { controller.stop() }
         awaitControllerIdle()
         val afterStop = server.requestCount
 
         api.logout()
-        controller.resetForIdentityChange()
+        main.run { controller.resetForIdentityChange() }
 
         // Ни одной живой задачи сразу после вызова: рукопожатие, запусти его сброс, уже было бы
         // в scope. Пауза тут не нужна и ничего бы не доказала.
@@ -610,16 +616,16 @@ class ChatControllerTest {
     fun `страница, запрошенная до смены пользователя, в ленту не попадает`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
-        controller.stop()
+        main.run { controller.stop() }
         awaitControllerIdle()
         dispatcher.clearArrivals()
         val gate = dispatcher.gateNextHistory(history(messages = previousUserMessage))
 
-        controller.refresh()
+        main.run { controller.refresh() }
         dispatcher.awaitHistory()
-        controller.resetForIdentityChange()
+        main.run { controller.resetForIdentityChange() }
         gate.countDown()
         awaitControllerIdle()
 
@@ -639,14 +645,14 @@ class ChatControllerTest {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val api = apiClient()
         val controller = controller(api)
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         dispatcher.clearArrivals()
         api.setIdentityToken("token-2")
         val first = dispatcher.gateNextRegister()
         val second = dispatcher.gateNextRegister()
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
         dispatcher.awaitRegister()
         api.setIdentityToken("token-3")
         first.countDown()
@@ -690,9 +696,9 @@ class ChatControllerTest {
         val streamGate = dispatcher.gateNextStream(ScriptedDispatcher.sse(answerStream))
         val controller = controller()
 
-        controller.start()
+        main.run { controller.start() }
         dispatcher.awaitHistory()
-        controller.send("привет")
+        main.run { controller.send("привет") }
         dispatcher.awaitStream()
         historyGate.countDown()
         await(controller) { it.ready }
@@ -723,9 +729,9 @@ class ChatControllerTest {
         dispatcher.streamFallback = { ScriptedDispatcher.error(500, "internal") }
         val controller = controller()
 
-        controller.start()
+        main.run { controller.start() }
         dispatcher.awaitHistory()
-        controller.send("привет")
+        main.run { controller.send("привет") }
         await(controller) { it.retryable != null }
         historyGate.countDown()
         await(controller) { it.ready }
@@ -738,7 +744,7 @@ class ChatControllerTest {
 
         dispatcher.streamFallback = { ScriptedDispatcher.sse(answerStream) }
         dispatcher.historyFallback = { ScriptedDispatcher.history(messages = echoPage()) }
-        controller.retry()
+        main.run { controller.retry() }
         await(controller) { s -> !s.sending && s.messages.any { it.serverId == 8L } }
 
         val state = controller.state.value
@@ -759,9 +765,9 @@ class ChatControllerTest {
         val streamGate = dispatcher.gateNextStream(ScriptedDispatcher.sse(answerStream))
         val controller = controller()
 
-        controller.start()
+        main.run { controller.start() }
         dispatcher.awaitHistory()
-        controller.send("привет")
+        main.run { controller.send("привет") }
         dispatcher.awaitStream()
         val localId = controller.state.value.messages.single { it.role == "user" }.id
         historyGate.countDown()
@@ -801,9 +807,9 @@ class ChatControllerTest {
         )
         val controller = controller()
 
-        controller.start()
+        main.run { controller.start() }
         dispatcher.awaitHistory()
-        controller.send("да")
+        main.run { controller.send("да") }
         dispatcher.awaitStream()
         historyGate.countDown()
         await(controller) { it.ready }
@@ -838,9 +844,9 @@ class ChatControllerTest {
         dispatcher.streamFallback = { brokenStream(metaFrame) }
         val controller = controller()
 
-        controller.start()
+        main.run { controller.start() }
         dispatcher.awaitHistory()
-        controller.send("да")
+        main.run { controller.send("да") }
         await(controller) { it.retryable != null }
         historyGate.countDown()
         await(controller) { it.ready }
@@ -869,7 +875,7 @@ class ChatControllerTest {
         server.enqueue(ScriptedDispatcher.error(502, "bad_gateway"))
         server.enqueue(history(messages = earlierThread))
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { it.retryable != null }
         val state = controller.state.value
@@ -886,7 +892,7 @@ class ChatControllerTest {
     fun `рестарт сервера посреди ответа не двоит ответ`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         dispatcher.historyFallback = { ScriptedDispatcher.history(messages = echoPage()) }
         dispatcher.streamFallback = {
@@ -896,7 +902,7 @@ class ChatControllerTest {
             )
         }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { s ->
             !s.sending && s.messages.any { it.serverId == 8L } && s.messages.none { it.content == "Здрав" }
@@ -916,7 +922,7 @@ class ChatControllerTest {
     fun `обрыв при спешащих часах и пустом треде засчитывается доставкой`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         val serverNow = System.currentTimeMillis() - 6 * 60 * 1000L
         dispatcher.historyFallback = {
@@ -927,7 +933,7 @@ class ChatControllerTest {
         }
         dispatcher.streamFallback = { brokenStream(metaFrame) }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { s ->
             !s.sending && s.messages.any { it.serverId == 8L } && s.messages.none { it.content == "нача" }
@@ -947,13 +953,13 @@ class ChatControllerTest {
     fun `закрытие экрана во время отправки помечает сообщение недоставленным`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         val streamGate = dispatcher.gateNextStream(ScriptedDispatcher.sse(answerStream))
-        controller.send("привет")
+        main.run { controller.send("привет") }
         dispatcher.awaitStream()
 
-        controller.stop()
+        main.run { controller.stop() }
 
         await(controller) { it.retryable != null }
         val state = controller.state.value
@@ -973,15 +979,15 @@ class ChatControllerTest {
         val historyGate = dispatcher.gateNextHistory(ScriptedDispatcher.history(messages = echoOnly))
         val streamGate = dispatcher.gateNextStream(ScriptedDispatcher.sse(answerStream))
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         dispatcher.awaitHistory()
-        controller.send("привет")
+        main.run { controller.send("привет") }
         dispatcher.awaitStream()
         historyGate.countDown()
         await(controller) { it.ready }
         assertEquals(7L, controller.state.value.messages.single { it.role == "user" }.serverId)
 
-        controller.stop()
+        main.run { controller.stop() }
 
         await(controller) { s -> s.messages.none { it.role == "assistant" } }
         awaitControllerIdle()
@@ -997,13 +1003,13 @@ class ChatControllerTest {
     fun `смена пользователя убирает и неотправленное сообщение`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         val streamGate = dispatcher.gateNextStream(ScriptedDispatcher.sse(answerStream))
-        controller.send("мой номер заказа 123")
+        main.run { controller.send("мой номер заказа 123") }
         dispatcher.awaitStream()
 
-        controller.resetForIdentityChange()
+        main.run { controller.resetForIdentityChange() }
 
         assertTrue(controller.state.value.messages.isEmpty())
         assertTrue(!controller.state.value.sending)
@@ -1018,9 +1024,9 @@ class ChatControllerTest {
     fun `heartbeat снимает баннер прошлой ошибки`() {
         val controller = started()
         server.enqueue(sse("event: heartbeat\ndata: {}\n\ndata: [DONE]\n\n"))
-        controller.store.setError(ChatError("network_io", Res.string.meerbot_err_network))
+        main.run { controller.store.setError(ChatError("network_io", Res.string.meerbot_err_network)) }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { it.connectionError == null && !it.sending }
     }
@@ -1038,13 +1044,14 @@ class ChatControllerTest {
 class ChatControllerCatchUpTest {
 
     private lateinit var server: MockWebServer
+    private val main = TestMainThread()
     private lateinit var scope: CoroutineScope
 
     @Before
     fun setUp() {
         server = MockWebServer()
         server.start()
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope = CoroutineScope(SupervisorJob() + main.dispatcher)
         ChatController.managerPollIntervalMs = 40L
         ChatController.idlePollIntervalMs = 40L
     }
@@ -1054,6 +1061,7 @@ class ChatControllerCatchUpTest {
         ChatController.managerPollIntervalMs = 6_000L
         ChatController.idlePollIntervalMs = 12_000L
         scope.cancel()
+        main.close()
         server.shutdown()
     }
 
@@ -1088,7 +1096,7 @@ class ChatControllerCatchUpTest {
         server.enqueue(register())
         server.enqueue(history(mode = mode))
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         return controller
     }
@@ -1097,7 +1105,7 @@ class ChatControllerCatchUpTest {
     private fun startedScripted(dispatcher: ScriptedDispatcher): ChatController {
         server.dispatcher = dispatcher
         val controller = controller()
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.ready }
         return controller
     }
@@ -1169,7 +1177,7 @@ class ChatControllerCatchUpTest {
         dispatcher.clearArrivals()
         repeat(2) { dispatcher.awaitHistory() }
 
-        controller.stop()
+        main.run { controller.stop() }
         awaitIdle(scope)
         val afterStop = server.requestCount
 
@@ -1194,7 +1202,7 @@ class ChatControllerCatchUpTest {
         assertEquals(Res.string.meerbot_err_session_lost, controller.state.value.connectionError?.messageRes)
 
         dispatcher.historyFallback = { ScriptedDispatcher.history(mode = "human") }
-        controller.start()
+        main.run { controller.start() }
         await(controller) { it.connectionError == null }
         assertTrue(scope.coroutineContext.job.children.any { it.isActive })
     }
@@ -1209,7 +1217,7 @@ class ChatControllerCatchUpTest {
         awaitIdle(scope)
         val afterSuspend = server.requestCount
 
-        controller.onEnterForeground()
+        main.run { controller.onEnterForeground() }
 
         assertTrue(scope.coroutineContext.job.children.none { it.isActive })
         assertEquals(afterSuspend, server.requestCount)
@@ -1219,11 +1227,11 @@ class ChatControllerCatchUpTest {
     @Test
     fun `возврат из фона при закрытом экране ничего не делает`() {
         val controller = started()
-        controller.stop()
+        main.run { controller.stop() }
         awaitIdle(scope)
         val afterStop = server.requestCount
 
-        controller.onEnterForeground()
+        main.run { controller.onEnterForeground() }
 
         assertTrue(scope.coroutineContext.job.children.none { it.isActive })
         assertEquals(afterStop, server.requestCount)
@@ -1242,6 +1250,7 @@ class ChatControllerCatchUpTest {
 class ChatControllerClientMessageIdTest {
 
     private lateinit var server: MockWebServer
+    private val main = TestMainThread()
     private lateinit var scope: CoroutineScope
     private lateinit var dispatcher: ScriptedDispatcher
 
@@ -1253,12 +1262,13 @@ class ChatControllerClientMessageIdTest {
         server = MockWebServer()
         server.start()
         dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope = CoroutineScope(SupervisorJob() + main.dispatcher)
     }
 
     @After
     fun tearDown() {
         scope.cancel()
+        main.close()
         server.shutdown()
     }
 
@@ -1274,7 +1284,7 @@ class ChatControllerClientMessageIdTest {
 
     private fun started(client: ApiClient = apiClient()): ChatController {
         val controller = ChatController(client = client, scope = scope)
-        controller.start()
+        main.run { controller.start() }
         awaitState(controller, 5_000) { it.ready }
         return controller
     }
@@ -1322,7 +1332,7 @@ class ChatControllerClientMessageIdTest {
         respondToStream { id, _ -> ScriptedDispatcher.sse(metaAccepted(id) + answerFrames) }
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last()), answerRow(8L)) }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { s -> !s.sending && s.messages.any { it.serverId == 8L } }
         val state = controller.state.value
@@ -1349,7 +1359,7 @@ class ChatControllerClientMessageIdTest {
         }
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last())) }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { it.retryable != null }
         val interrupted = controller.state.value
@@ -1359,7 +1369,7 @@ class ChatControllerClientMessageIdTest {
         assertTrue(local.failed)
 
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last()), answerRow(8L)) }
-        controller.retry()
+        main.run { controller.retry() }
 
         await(controller) { s -> !s.sending && s.messages.any { it.serverId == 8L } }
         val state = controller.state.value
@@ -1389,7 +1399,7 @@ class ChatControllerClientMessageIdTest {
         respondToStream { _, _ -> ScriptedDispatcher.error(409, "generation_in_progress") }
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last())) }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { it.retryable != null }
         val waiting = controller.state.value
@@ -1400,7 +1410,7 @@ class ChatControllerClientMessageIdTest {
         assertTrue(local.failed)
 
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last()), answerRow(8L)) }
-        controller.refresh()
+        main.run { controller.refresh() }
 
         await(controller) { s -> s.retryable == null && s.messages.any { it.serverId == 8L } }
         val state = controller.state.value
@@ -1423,7 +1433,7 @@ class ChatControllerClientMessageIdTest {
         }
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last())) }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { it.retryable != null }
         val state = controller.state.value
@@ -1445,12 +1455,12 @@ class ChatControllerClientMessageIdTest {
         }
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last()), mode = "human") }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         // Режим приходит из догона ПОСЛЕ потока, и решение о «Повторить» принимается сразу за
         // ним, без ожиданий: дождавшись режима, состояние можно читать.
         await(controller) { s -> !s.sending && s.mode == ChatMode.Human && s.messages.any { it.serverId == 7L } }
-        controller.stop()
+        main.run { controller.stop() }
         awaitIdle(scope)
         val state = controller.state.value
         assertEquals(ChatMode.Human, state.mode)
@@ -1475,10 +1485,10 @@ class ChatControllerClientMessageIdTest {
             )
         }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { s -> s.messages.any { it.serverId == 8L } }
-        controller.stop()
+        main.run { controller.stop() }
         awaitIdle(scope)
         val state = controller.state.value
         // Эхо узнано по тексту: сообщение доставлено, ответ дописан, дубля нет.
@@ -1498,17 +1508,17 @@ class ChatControllerClientMessageIdTest {
     fun `повтор не уходит в закрытом диалоге и во время отправки`() {
         val controller = started()
         val gate = dispatcher.gateNextStream(ScriptedDispatcher.sse(answerFrames))
-        controller.store.setRetryable("привет")
-        controller.store.setMode(ChatMode.Closed)
+        main.run { controller.store.setRetryable("привет") }
+        main.run { controller.store.setMode(ChatMode.Closed) }
 
-        controller.retry()
+        main.run { controller.retry() }
 
         assertEquals(0, dispatcher.streamArrivalCount())
         assertEquals("привет", controller.state.value.retryable)
 
-        controller.store.setMode(ChatMode.Ai)
-        controller.store.setSending(true)
-        controller.retry()
+        main.run { controller.store.setMode(ChatMode.Ai) }
+        main.run { controller.store.setSending(true) }
+        main.run { controller.retry() }
 
         assertEquals(0, dispatcher.streamArrivalCount())
         assertEquals("привет", controller.state.value.retryable)
@@ -1543,7 +1553,7 @@ class ChatControllerClientMessageIdTest {
         dispatcher.clearArrivals()
         dispatcher.historyFallback = { historyOf(userEcho(101L, sentIds.last()), answerRow(102L)) }
 
-        controller.send("привет")
+        main.run { controller.send("привет") }
 
         await(controller) { s -> !s.sending && s.messages.any { it.serverId == 102L } }
         val state = controller.state.value

@@ -1,7 +1,6 @@
 package ru.meerbot.sdk.state
 
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -20,6 +19,7 @@ import org.junit.Test
 import ru.meerbot.sdk.MeerBotIncoming
 import ru.meerbot.sdk.network.ApiClient
 import ru.meerbot.sdk.network.MeerBotConfiguration
+import ru.meerbot.sdk.testing.TestMainThread
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit
 class UnreadControllerTest {
 
     private lateinit var server: MockWebServer
+    private val main = TestMainThread()
     private lateinit var scope: CoroutineScope
     private val markers = InMemoryReadMarkers()
     private val unread = MutableStateFlow(0)
@@ -38,12 +39,13 @@ class UnreadControllerTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope = CoroutineScope(SupervisorJob() + main.dispatcher)
     }
 
     @After
     fun tearDown() {
         scope.cancel()
+        main.close()
         server.shutdown()
     }
 
@@ -80,7 +82,7 @@ class UnreadControllerTest {
     fun `без переписки догон при закрытом экране не делает ни одного запроса`() {
         val controller = controller()
 
-        val error = runBlocking { controller.refreshNow(silent = true) }
+        val error = main.runSuspending { controller.refreshNow(silent = true) }
 
         assertNull(error)
         assertEquals(0, server.requestCount)
@@ -96,7 +98,7 @@ class UnreadControllerTest {
         server.enqueue(history(listOf(10, 11, 12)))
         val controller = controller()
 
-        assertNull(runBlocking { controller.refreshNow(silent = true) })
+        assertNull(main.runSuspending { controller.refreshNow(silent = true) })
 
         assertEquals(listOf(11L, 12L), emitted)
         assertEquals(2, unread.value)
@@ -104,7 +106,7 @@ class UnreadControllerTest {
 
         // Повторный догон приносит те же строки — событий больше нет.
         server.enqueue(history(emptyList()))
-        assertNull(runBlocking { controller.refreshNow(silent = true) })
+        assertNull(main.runSuspending { controller.refreshNow(silent = true) })
         assertEquals(listOf(11L, 12L), emitted)
         assertEquals(2, unread.value)
     }
@@ -117,11 +119,11 @@ class UnreadControllerTest {
         server.enqueue(register())
         server.enqueue(history(listOf(10, 11)))
         val controller = controller()
-        runBlocking { controller.refreshNow(silent = true) }
+        main.runSuspending { controller.refreshNow(silent = true) }
         assertEquals(1, unread.value)
 
         server.enqueue(history(listOf(13)))
-        runBlocking {
+        main.runSuspending {
             withTimeout(5_000) {
                 // start() — с «главного» потока теста; догон уходит в scope.
                 controller.start()
@@ -133,7 +135,7 @@ class UnreadControllerTest {
         assertEquals(listOf(11L), emitted)
         assertEquals(10L, controller.unreadAnchor.value)
         assertEquals(13L, markers.lastReadId)
-        controller.stop()
+        main.run { controller.stop() }
     }
 
     @Test
@@ -142,7 +144,7 @@ class UnreadControllerTest {
         server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":{"code":"internal","message":"x"}}"""))
         val controller = controller()
 
-        val error = runBlocking { controller.refreshNow(silent = true) }
+        val error = main.runSuspending { controller.refreshNow(silent = true) }
 
         assertTrue(error != null)
         assertNull(controller.state.value.connectionError)
@@ -162,7 +164,7 @@ class UnreadControllerTest {
         server.enqueue(history(listOf(4, 5, 6), hasMore = true))
         val controller = controller()
 
-        assertNull(runBlocking { controller.refreshNow(silent = true) })
+        assertNull(main.runSuspending { controller.refreshNow(silent = true) })
 
         server.takeRequest(1, TimeUnit.SECONDS) // register
         assertTrue(server.takeRequest(1, TimeUnit.SECONDS)!!.path!!.contains("limit=3"))
@@ -193,7 +195,7 @@ class UnreadControllerTest {
         }
         val controller = controller()
 
-        assertNull(runBlocking { controller.refreshNow(silent = true) })
+        assertNull(main.runSuspending { controller.refreshNow(silent = true) })
 
         assertEquals(1 + 1 + ChatController.MAX_UNREAD_BACKFILL_PAGES, server.requestCount)
         val feed = controller.state.value.messages
