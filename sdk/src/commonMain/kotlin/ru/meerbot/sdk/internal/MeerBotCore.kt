@@ -380,10 +380,31 @@ internal object MeerBotCore {
      * @return ошибка догона (в лог); `null` — догнали или пропустили.
      */
     internal suspend fun backgroundTick(): Throwable? {
-        val chat = controller ?: return null
-        if (chat.isScreenVisible || !chat.hasConversation()) return null
-        return chat.refreshNow(silent = true)
+        val chat = controller
+        val skip = when {
+            chat == null -> "not_configured"
+            chat.isScreenVisible -> "screen_visible"
+            !chat.hasConversation() -> "no_conversation"
+            else -> null
+        }
+        // В лог — только смена решения и смена счётчика, а не каждый тик: по этим строкам хост
+        // разбирает «ответ поддержки пришёл, а уведомления не было».
+        if (skip != lastBackgroundSkip) {
+            lastBackgroundSkip = skip
+            SdkLog.info("background_refresh: ${skip?.let { "skipped=$it" } ?: "active"}")
+        }
+        if (chat == null || skip != null) return null
+        val error = chat.refreshNow(silent = true)
+        val unread = unreadFlow.value
+        if (error == null && unread != lastBackgroundUnread) {
+            lastBackgroundUnread = unread
+            SdkLog.info("background_refresh: unread=$unread")
+        }
+        return error
     }
+
+    private var lastBackgroundSkip: String? = "initial"
+    private var lastBackgroundUnread: Int = -1
 
     @MainThread
     private fun applyReset() {

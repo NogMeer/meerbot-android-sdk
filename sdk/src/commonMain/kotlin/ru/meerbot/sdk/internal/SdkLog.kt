@@ -8,6 +8,9 @@ package ru.meerbot.sdk.internal
  * (у упакованного JVM-приложения консоли нет, хост сам направляет JUL куда нужно).
  */
 internal object SdkLog {
+    /** Решения без ошибки, по которым хост разбирает «почему не пришло» (не на каждый тик). */
+    fun info(message: String) = platformLogInfo(message)
+
     fun warn(message: String, error: Throwable? = null) = platformLog(warn = true, message, error)
 
     fun error(message: String, error: Throwable? = null) = platformLog(warn = false, message, error)
@@ -15,3 +18,5 @@ internal object SdkLog {
 
 /** `warn = false` — уровень ошибки. */
 internal expect fun platformLog(warn: Boolean, message: String, error: Throwable?)
+
+internal expect fun platformLogInfo(message: String)

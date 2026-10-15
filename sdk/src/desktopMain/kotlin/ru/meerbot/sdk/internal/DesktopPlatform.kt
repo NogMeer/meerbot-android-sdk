@@ -11,6 +11,10 @@ internal actual fun platformLog(warn: Boolean, message: String, error: Throwable
     logger.log(if (warn) Level.WARNING else Level.SEVERE, message, error)
 }
 
+internal actual fun platformLogInfo(message: String) {
+    logger.info(message)
+}
+
 /** Главный поток desktop — поток событий Swing: на нём живёт Compose и `Dispatchers.Main`. */
 internal actual fun mainThreadExecutor(): MainThreadSerialExecutor = MainThreadSerialExecutor(
     isMainThread = { SwingUtilities.isEventDispatchThread() },

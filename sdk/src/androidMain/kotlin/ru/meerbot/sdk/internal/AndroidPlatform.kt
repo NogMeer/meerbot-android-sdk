@@ -8,6 +8,10 @@ internal actual fun platformLog(warn: Boolean, message: String, error: Throwable
     if (warn) Log.w(TAG, message, error) else Log.e(TAG, message, error)
 }
 
+internal actual fun platformLogInfo(message: String) {
+    Log.i(TAG, message)
+}
+
 internal actual fun mainThreadExecutor(): MainThreadSerialExecutor {
     val handler = Handler(Looper.getMainLooper())
     return MainThreadSerialExecutor(
