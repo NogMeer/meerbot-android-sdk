@@ -554,6 +554,22 @@ class ChatStore {
     private fun bumpCursor(current: Long, items: List<ChatMessage>): Long =
         maxOf(current, items.mapNotNull { it.serverId }.maxOrNull() ?: 0L)
 
+    /** Храним только хвост в памяти. Локальная отправка и доступная к повтору строка остаются. */
+    internal fun retainTail(limit: Int) {
+        _state.update { current ->
+            val first = current.messages.indexOfLast { it.serverId != null }
+            if (first < limit) return@update current
+            var remaining = limit
+            val kept = current.messages.asReversed().filter {
+                it.serverId == null || remaining-- > 0 || it.failed || it.streaming
+            }.asReversed()
+            current.copy(messages = kept, hasOlder = current.hasOlder || kept.size != current.messages.size)
+        }
+        val kept = messages.mapTo(HashSet()) { it.id }
+        idConfirmed.retainAll(kept)
+        echoFloors.keys.retainAll(kept)
+    }
+
     fun resetForLogout() {
         cursorKnown = false
         _state.value = ChatState()

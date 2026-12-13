@@ -148,6 +148,47 @@ class ChatControllerTest {
         """{"id":$id,"role":"assistant","content":"$content","authorKind":"ai","createdAt":"2026-08-14T10:00:00.000Z"}"""
 
     @Test
+    fun `последние сообщения загружаются одной страницей и кэш исключает старый аккаунт`() {
+        val controller = controller()
+        server.enqueue(register())
+        server.enqueue(history(messages = (31L..60L).joinToString(",") { row(it) }, hasMore = true))
+        main.run { controller.startLatest() }
+        await(controller) { it.ready }
+        assertEquals("/api/v1/mobile/register", server.takeRequest().path)
+        assertEquals("/api/v1/mobile/messages?limit=30", server.takeRequest().path)
+        server.enqueue(history(messages = (1L..30L).joinToString(",") { row(it) }))
+        main.run { controller.loadOlder() }
+        await(controller) { it.messages.size == 60 && !it.loadingOlder }
+        assertEquals("/api/v1/mobile/messages?limit=30&before=31", server.takeRequest().path)
+        main.run {
+            controller.store.appendUserMessage("черновик")
+            controller.stop()
+        }
+        val cache = controller.state.value
+        assertEquals(31, cache.messages.size)
+        assertEquals(31L, cache.messages.first().serverId)
+        assertEquals("черновик", cache.messages.last().content)
+        assertEquals(60L, cache.lastServerMessageId)
+        assertTrue(cache.hasOlder)
+        main.run { controller.resetForIdentityChange() }
+        assertTrue(controller.state.value.messages.isEmpty())
+    }
+
+    @Test
+    fun `ошибка первой страницы видна и повтор открывает ленту`() {
+        val controller = controller()
+        server.enqueue(register())
+        server.enqueue(MockResponse().setResponseCode(500).setBody("{}"))
+        main.run { controller.startLatest() }
+        await(controller) { it.connectionError != null }
+        server.enqueue(history(messages = row(70)))
+        main.run { controller.startLatest() }
+        await(controller) { it.ready }
+        assertEquals(70L, controller.state.value.messages.single().serverId)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun `старт грузит только хвост из трёх сообщений и запоминает что выше есть старее`() {
         val controller = started(messages = listOf(row(8), row(9), row(10)).joinToString(","), hasMore = true)
 
@@ -1169,6 +1210,21 @@ class ChatControllerCatchUpTest {
      * доводятся до конца, и уже тогда проверяется, что живых задач — а значит и новых запросов —
      * нет.
      */
+    @Test
+    fun `stop прерывает зависшее чтение истории без ожидания сетевого таймаута`() {
+        server.enqueue(register())
+        server.enqueue(history(mode = "human"))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val controller = controller()
+        main.run { controller.startLatest() }
+        await(controller) { it.ready }
+        repeat(3) { assertNotNull(server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)) }
+        main.run { controller.stop() }
+        awaitIdle(scope)
+        assertTrue(scope.coroutineContext.job.children.none { it.isActive })
+        assertNull(controller.state.value.connectionError)
+    }
+
     @Test
     fun `stop останавливает догон`() {
         val dispatcher = ScriptedDispatcher()

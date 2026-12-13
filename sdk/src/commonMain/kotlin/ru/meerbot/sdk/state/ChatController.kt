@@ -49,6 +49,8 @@ class ChatController internal constructor(
 
     private var streamJob: Job? = null
     private var startJob: Job? = null
+    private var olderJob: Job? = null
+    private var latestFirst = false
     private var pollJob: Job? = null
     /** Экран чата на виду. Догон крутится ТОЛЬКО когда экран открыт и сессия готова. */
     private var screenVisible = false
@@ -101,6 +103,7 @@ class ChatController internal constructor(
          * Стартовый хвост ленты: экран открывается с последними сообщениями, а не ждёт всю
          * переписку. Остальное — страницами [OLDER_PAGE_LIMIT] при прокрутке вверх.
          */
+        const val LATEST_LIMIT = 30
         const val INITIAL_HISTORY_LIMIT = 3
         const val OLDER_PAGE_LIMIT = 20
         /** Потолок вложений на сообщение — контракт бэкенда (`uploadIds[] ≤ 10`). */
@@ -122,7 +125,15 @@ class ChatController internal constructor(
 
     /** Открыть сессию и подтянуть историю прошлого диалога (если он восстановлен сервером). */
     @MainThread
-    fun start() {
+    fun start() = startSession(latest = false)
+
+    /** Сразу последние 30 строк, без ожидания страниц до первого непрочитанного. */
+    @MainThread
+    fun startLatest() = startSession(latest = true)
+
+    private fun startSession(latest: Boolean) {
+        latestFirst = latest
+        val opening = !screenVisible
         screenVisible = true
         inBackground = false
         catchUpSuspended = false
@@ -135,6 +146,10 @@ class ChatController internal constructor(
         // Второй handshake не нужен (каждый — ещё один jti в allowlist и upsert устройства),
         // НО пока экран был закрыт, менеджер мог ответить. Раньше здесь стоял молчаливый
         // выход, и повторное открытие чата ленту не перечитывало вовсе.
+        if (latest && opening && !store.sending) {
+            startJob = launchSession(silent = false)
+            return
+        }
         if (store.state.value.ready) {
             scope.launch { catchUp(silent = true) }
             startPolling()
@@ -153,13 +168,13 @@ class ChatController internal constructor(
         sessionError = null
         return scope.launch {
             try {
-                client.openSession()
+                if (latestFirst) client.validToken() else client.openSession()
                 // Пока шло рукопожатие, сменился пользователь: состоянием владеет уже новый старт.
                 if (identityEpoch.get() != startedEpoch) return@launch
                 store.setError(null)
                 // История подтягивается всегда: диалог у канала один на устройство, и после
                 // переустановки экрана лента обязана прийти с сервера, а не остаться пустой.
-                runCatching { loadHistory() }
+                loadHistory()
                 if (identityEpoch.get() != startedEpoch) return@launch
                 store.setReady(true)
                 if (screenVisible) startPolling()
@@ -191,7 +206,7 @@ class ChatController internal constructor(
         pendingOutgoing.clear()
         pendingTap = null
         store.resetForIdentityChange()
-        if (wasVisible) start()
+        if (wasVisible) startSession(latestFirst)
     }
 
     fun setDraft(text: String) = store.setDraft(text)
@@ -414,6 +429,10 @@ class ChatController internal constructor(
     fun stop() {
         screenVisible = false
         stopPolling()
+        olderJob?.cancel()
+        olderJob = null
+        store.setLoadingOlder(false)
+        if (latestFirst) store.retainTail(LATEST_LIMIT)
         streamJob?.cancel()
         streamJob = null
         startJob?.cancel()
@@ -824,6 +843,14 @@ class ChatController internal constructor(
      * сохраняет неподтверждённые строки, узнаёт эхо своих и ставит историю над ними.
      */
     private suspend fun loadHistory() {
+        if (latestFirst) {
+            val tail = fetchHistory(LATEST_LIMIT) ?: return
+            mergeHistory(tail)
+            store.setHasOlder(tail.hasMore)
+            store.retainTail(LATEST_LIMIT)
+            observeFeed()
+            return
+        }
         // Догрузка до первого непрочитанного — только для ленты без серверных строк (старт
         // процесса, смена пользователя или устройства): у уже загруженной ленты разрыва нет,
         // догон приносит всё новее курсора.
@@ -876,14 +903,14 @@ class ChatController internal constructor(
     @MainThread
     fun loadOlder() {
         val state = store.state.value
-        if (!state.ready || !state.hasOlder || state.loadingOlder) return
+        if (!state.ready || !state.hasOlder || state.loadingOlder || (latestFirst && startJob?.isActive == true)) return
         val before = store.oldestServerMessageId ?: return
         val startedEpoch = identityEpoch.get()
         val revision = client.deviceRevision
         store.setLoadingOlder(true)
-        scope.launch {
+        olderJob = scope.launch {
             try {
-                val page = client.history(before = before, limit = OLDER_PAGE_LIMIT)
+                val page = client.history(before = before, limit = if (latestFirst) LATEST_LIMIT else OLDER_PAGE_LIMIT)
                 // Сменился пользователь или устройство — страница от чужого треда.
                 if (identityEpoch.get() != startedEpoch || client.deviceRevision != revision) {
                     store.setLoadingOlder(false)
@@ -894,7 +921,6 @@ class ChatController internal constructor(
                 store.setLoadingOlder(false)
                 observeFeed()
             } catch (e: CancellationException) {
-                store.setLoadingOlder(false)
                 throw e
             } catch (e: Throwable) {
                 if (identityEpoch.get() != startedEpoch) return@launch

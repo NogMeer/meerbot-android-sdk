@@ -280,6 +280,22 @@ internal object MeerBotCore {
         mainThread.execute { controller?.start() }
     }
 
+    /** Дожидается применения identity в общей очереди. Не открывает чат и не отмечает прочитанным. */
+    suspend fun registerIdentity(token: String): IdentityStatus {
+        require(token.isNotBlank())
+        val active = kotlinx.coroutines.suspendCancellableCoroutine<ApiClient> { continuation ->
+            mainThread.execute {
+                if (!continuation.isActive) return@execute
+                continuation.resumeWith(runCatching {
+                    val configured = client ?: throw ru.meerbot.sdk.network.MeerBotError.NotConfigured
+                    applyIdentity(token, null)
+                    configured
+                })
+            }
+        }
+        return active.registeredIdentity(token)
+    }
+
     fun identify(token: String?) {
         val intent = if (token == null) persistLogoutIntent() else null
         mainThread.execute { applyIdentity(token, intent) }

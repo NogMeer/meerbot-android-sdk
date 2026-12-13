@@ -21,7 +21,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -320,7 +319,6 @@ fun ChatScreen(
         ) {
             if (state.messages.isEmpty()) {
                 EmptyState(
-                    controller = controller,
                     text = state.greeting
                         ?: stringResource(
                             if (state.ready) Res.string.meerbot_empty_greeting
@@ -375,10 +373,15 @@ fun ChatScreen(
         state.connectionError?.let { error ->
             ConnectionBanner(
                 text = stringResource(error.messageRes),
-                onRetry = if (state.retryable != null) controller::retry else null,
+                onRetry = when {
+                    state.retryable != null -> controller::retry
+                    !state.ready -> controller::start
+                    else -> null
+                },
             )
         }
 
+        QuickReplyButtons(controller)
         ChatInput(
             draft = state.draft,
             sending = state.sending,
@@ -419,11 +422,10 @@ private fun ChatHeader(title: String, onClose: (() -> Unit)?) {
 }
 
 @Composable
-private fun EmptyState(controller: ChatController, text: String) {
+private fun EmptyState(text: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -434,7 +436,6 @@ private fun EmptyState(controller: ChatController, text: String) {
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge,
         )
-        QuickReplyButtons(controller)
     }
 }
 
@@ -578,14 +579,18 @@ fun ChatNotices(onNotice: (String) -> Unit, content: @Composable () -> Unit) {
 fun QuickReplyButtons(controller: ChatController, modifier: Modifier = Modifier) {
     val suggestions by controller.quickReplies.collectAsState()
     val state by controller.state.collectAsState()
-    if (!state.ready || state.mode == ChatMode.Closed || suggestions.isEmpty()) return
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    var sent by remember(controller) { mutableStateOf(false) }
+    LaunchedEffect(state.sending) { if (state.sending) sent = true }
+    if (sent || !state.ready || state.sending || state.mode == ChatMode.Closed || suggestions.isEmpty()) return
+    Row(
+        modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         suggestions.forEach { question ->
             OutlinedButton(
                 onClick = { controller.reply(question) },
-                enabled = !state.sending,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text(question.text, textAlign = TextAlign.Center) }
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(question.text.replace('\n', ' '), maxLines = 1) }
         }
     }
 }

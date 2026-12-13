@@ -282,6 +282,17 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
 
 ### Интерактивная рассылка (0.8.0)
 
+`MeerBot.registerIdentity(token)` привязывает устройство, не открывая ленту. Для отправки
+персонализированных сообщений дождитесь `IdentityStatus.Verified`. При выходе вызывайте
+`MeerBot.identify(null)`. Для своего интерфейса `controller.startLatest()` запрашивает
+последние 30 сообщений одной страницей. На время загрузки показывайте индикатор,
+при `connectionError` предложите повтор. У верхнего края вызывайте `loadOlder()`
+(по 30 строк). `stop()` сохраняет 30 последних серверных сообщений и незавершённые
+отправки в памяти до смены пользователя. Обычный `start()` сохраняет режим первого
+непрочитанного. Располагайте `QuickReplyButtons` над вводом, ряд сам скрывается
+после отправки и появляется при следующем открытии.
+
+
 ```text
 register → chat.quickReplies → приветствие → chat/stream (quickReplyId)
 история или SSE → reply → chat/stream (button.messageId, button.buttonId)
@@ -290,7 +301,7 @@ register → chat.quickReplies → приветствие → chat/stream (quick
 ```
 
 В собственном интерфейсе используйте компоненты `ru.meerbot.sdk.ui` внутри
-`ChatNotices(onNotice = { ... })`: `QuickReplyButtons(controller)` для приветствия,
+`ChatNotices(onNotice = { ... })`: `QuickReplyButtons(controller)` над полем ввода,
 `MessageAttachments(controller, message, onSurface, accent)` и `MessageButtons(controller, message, accent)`
 для сообщений. Подпишитесь на `controller.conversationIds` после идентификации устройства.
 Быстрые вопросы доступны в `controller.quickReplies`, нажатия передаются методами

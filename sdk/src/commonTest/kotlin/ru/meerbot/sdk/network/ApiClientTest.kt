@@ -94,6 +94,17 @@ class ApiClientTest {
         assertEquals(4, api.action(25, "1", score = 4))
     }
 
+    @Test
+    fun `привязка без чата подтверждает только текущий токен`() = runBlocking {
+        val api = client()
+        server.enqueue(registerResponse(identityStatus = "verified"))
+        api.setIdentityToken("token")
+        assertEquals(IdentityStatus.Verified, api.registeredIdentity("token"))
+        val mismatch = runCatching { api.registeredIdentity("old") }.exceptionOrNull()
+        assertEquals(MeerBotError.Cancelled, mismatch)
+        assertEquals(1, server.requestCount)
+    }
+
     private fun client(
         logoutFlag: LogoutFlagStore = InMemoryLogoutFlagStore(),
         seq: IdentitySeqStore = InMemoryIdentitySeqStore(),

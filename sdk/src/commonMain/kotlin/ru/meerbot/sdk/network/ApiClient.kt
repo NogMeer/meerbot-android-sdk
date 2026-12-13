@@ -561,6 +561,14 @@ class ApiClient internal constructor(
         openSessionLocked().jwt
     }
 
+    internal suspend fun registeredIdentity(token: String): IdentityStatus {
+        validToken()
+        return synchronized(sessionLock) {
+            if (retired || identityToken != token || jwt == null) throw MeerBotError.Cancelled
+            identityStatus
+        }
+    }
+
     /** Пометить текущий токен недействительным (сервер ответил 401 `jwt_*`). */
     fun invalidateToken() {
         jwt = null
@@ -941,18 +949,17 @@ class ApiClient internal constructor(
 
     /** Выполнить запрос и прочитать тело. Разбор — отдельно: рукопожатию нужно сперва сверить поколение. */
     private suspend fun execute(request: Request): RawResponse = withContext(Dispatchers.IO) {
-        val response = try {
-            httpClient.newCall(request).execute()
-        } catch (e: IOException) {
-            throw MeerBotError.Network(e.message ?: "io")
-        }
-        response.use {
-            val text = try {
-                it.body?.string()
-            } catch (e: IOException) {
-                throw MeerBotError.Network(e.message ?: "io")
+        val call = httpClient.newCall(request)
+        // stop() должен прервать и уже начавшееся чтение истории, не ждать таймаута сокета.
+        cancelCallOnCancellation(call) {
+            try {
+                call.execute().use {
+                    RawResponse(it.code, it.isSuccessful, it.body?.string(), it.header("Retry-After"))
+                }
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                throw MeerBotError.Network(error.message ?: "io")
             }
-            RawResponse(it.code, it.isSuccessful, text, it.header("Retry-After"))
         }
     }
 

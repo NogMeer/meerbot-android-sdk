@@ -175,6 +175,9 @@ object MeerBot {
         MeerBotCore.identify(token)
     }
 
+    /** Зарегистрировать пользователя для рассылок без открытия чата. Проверяйте IdentityStatus.Verified. */
+    suspend fun registerIdentity(token: String): IdentityStatus = MeerBotCore.registerIdentity(token)
+
     /**
      * Непрочитанные ответы поддержки: входящие (оператор или ассистент) новее последнего
      * прочитанного. Прочитанным считается входящее, которое было в ленте, пока экран чата открыт и
