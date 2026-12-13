@@ -53,4 +53,6 @@
     <string name="meerbot_new_messages">New messages</string>
     <string name="meerbot_message_broadcast">App message</string>
     <string name="meerbot_link_no_handler">No app can open this link.</string>
+    <string name="meerbot_rate">Rate this reply</string>
+    <string name="meerbot_rated">Your rating — %1$s</string>
 </resources>

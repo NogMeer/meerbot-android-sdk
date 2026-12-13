@@ -655,4 +655,15 @@ class ChatStoreMergeTest {
         val broadcast = ChatMessage(role = "system", author = "system", content = "x", serverId = 5L)
         assertFalse(isIncoming(broadcast))
     }
+
+    @Test
+    fun `ответ на оценку из истории закрывает блок и запоздалый ответ его не открывает`() {
+        val store = ChatStore()
+        val button = MessageButton("Оценка", id = "1", type = "rating", scale = "stars")
+        store.appendBroadcastMessage("Ответ", serverId = 77L, buttons = listOf(button))
+        val pending = store.messages.single()
+        store.mergeServerMessages(listOf(pending.copy(buttons = listOf(button.copy(value = 4)))))
+        store.mergeServerMessages(listOf(pending))
+        assertEquals(4, store.messages.single().buttons.single().value)
+    }
 }

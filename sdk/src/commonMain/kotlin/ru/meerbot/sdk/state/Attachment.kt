@@ -21,6 +21,7 @@ data class Attachment(
     val height: Int? = null,
     /** Длительность видео/аудио в секундах, если сервер её знает. */
     val duration: Int? = null,
+    val link: String? = null,
 ) {
     val isLocal: Boolean get() = mediaId.startsWith(LOCAL_PREFIX)
     val isImage: Boolean get() = kind == KIND_IMAGE

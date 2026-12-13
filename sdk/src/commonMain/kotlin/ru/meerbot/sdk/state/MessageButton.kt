@@ -1,19 +1,19 @@
 package ru.meerbot.sdk.state
 
-/**
- * Кнопка-ссылка в сообщении. Приходит только у рассылки бэкенда приложения
- * (`POST /api/v1/mobile/outbound`): поле `buttons` в истории и в SSE-событии `manager_message`.
- * Контракт совпадает с iOS `MessageButton`.
- *
- * @property url https-ссылка или ссылка со схемой приложения (`myapp://…`) — какие схемы
- *   допустимы, решает сервер по настройке приложения в кабинете.
- */
+/** Для старых ссылок id может отсутствовать. Служебные payload и ответы остаются на сервере. */
 data class MessageButton(
     val text: String,
-    val url: String,
+    val url: String = "",
+    val id: String? = null,
+    val type: String = "link",
+    val scale: String? = null,
+    val value: Int? = null,
 ) {
+    val scores: List<Int> get() = if (scale == "thumbs") listOf(1, 5) else (1..5).toList()
+
     companion object {
-        /** Сколько кнопок рисует SDK — столько же принимает сервер. */
-        const val MAX_COUNT = 3
+        const val MAX_COUNT = 6
     }
 }
+
+data class QuickReply(val id: String, val text: String)

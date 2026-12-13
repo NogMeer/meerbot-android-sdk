@@ -21,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -46,7 +47,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
@@ -320,6 +320,7 @@ fun ChatScreen(
         ) {
             if (state.messages.isEmpty()) {
                 EmptyState(
+                    controller = controller,
                     text = state.greeting
                         ?: stringResource(
                             if (state.ready) Res.string.meerbot_empty_greeting
@@ -418,10 +419,11 @@ private fun ChatHeader(title: String, onClose: (() -> Unit)?) {
 }
 
 @Composable
-private fun EmptyState(text: String) {
+private fun EmptyState(controller: ChatController, text: String) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -432,6 +434,7 @@ private fun EmptyState(text: String) {
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge,
         )
+        QuickReplyButtons(controller)
     }
 }
 
@@ -533,7 +536,7 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                 }
                 if (hasButtons) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    MessageButtons(message.buttons, accent)
+                    MessageButtons(controller, message, accent)
                 }
             }
             if (message.failed) {
@@ -548,48 +551,91 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
     }
 }
 
-/**
- * Кнопки-ссылки сообщения (рассылка бэкенда приложения): до трёх, каждая на всю ширину
- * пузыря. Нажатие сначала получает хост (`MeerBot.onLinkTap`); не обработал — ссылку открывает
- * система (`LocalUriHandler`: на Android — `ACTION_VIEW`, на desktop — браузер). Нет
- * приложения для ссылки — короткое уведомление, а не тихий провал.
- */
+/** Ссылки и баннеры используют один обработчик. Статистика не задерживает навигацию. */
 @Composable
-private fun MessageButtons(buttons: List<MessageButton>, accent: Color) {
+internal fun linkHandler(controller: ChatController): (Long?, String?, String, Boolean) -> Unit {
     val uriHandler = LocalUriHandler.current
     val notify = LocalNotify.current
     val noHandler = stringResource(Res.string.meerbot_link_no_handler)
+    return { messageId, id, url, attachment ->
+        if (messageId != null && id != null) controller.trackClick(messageId, id, attachment)
+        try {
+            if (MeerBotCore.onLinkTap?.invoke(url) != true) uriHandler.openUri(url)
+        } catch (error: Exception) {
+            SdkLog.warn("link_open_failed: ${error.javaClass.simpleName}")
+            notify(Notice(noHandler, long = false))
+        }
+    }
+}
+
+/** Обёртка для своего экрана, чтобы не терять уведомления об ошибках просмотра файлов и ссылок. */
+@Composable
+fun ChatNotices(onNotice: (String) -> Unit, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalNotify provides { onNotice(it.text) }, content = content)
+}
+
+@Composable
+fun QuickReplyButtons(controller: ChatController, modifier: Modifier = Modifier) {
+    val suggestions by controller.quickReplies.collectAsState()
+    val state by controller.state.collectAsState()
+    if (!state.ready || state.mode == ChatMode.Closed || suggestions.isEmpty()) return
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        suggestions.forEach { question ->
+            OutlinedButton(
+                onClick = { controller.reply(question) },
+                enabled = !state.sending,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text(question.text, textAlign = TextAlign.Center) }
+        }
+    }
+}
+
+@Composable
+fun MessageButtons(controller: ChatController, message: ChatMessage, accent: Color = MaterialTheme.colorScheme.primary) {
+    val open = linkHandler(controller)
+    val state by controller.state.collectAsState()
+    val messageId = message.serverId
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        buttons.forEach { button ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-                    .clickable(role = Role.Button, onClickLabel = button.url) {
-                        if (MeerBotCore.onLinkTap?.invoke(button.url) == true) return@clickable
-                        try {
-                            uriHandler.openUri(button.url)
-                        } catch (e: Exception) {
-                            // Android: ActivityNotFoundException; desktop: нет браузера или
-                            // схема не поддержана. Оба — «некому открыть», не сбой SDK.
-                            SdkLog.warn("link_open_failed: ${e.javaClass.simpleName}")
-                            notify(Notice(noHandler, long = false))
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    button.text,
-                    color = accent,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        message.buttons.forEach { button ->
+            if (button.type == "rating" && messageId != null) {
+                Rating(controller, messageId, button)
+            } else if (button.type == "link" || (button.type == "reply" && messageId != null)) {
+                val enabled = button.type == "link" || (!state.sending && state.mode != ChatMode.Closed)
+                TextButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    enabled = enabled,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.textButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = accent,
+                    ),
+                    onClick = {
+                        if (button.type == "reply" && messageId != null) controller.reply(messageId, button)
+                        else open(messageId, button.id, button.url, false)
+                    },
+                ) { Text(button.text, textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Rating(controller: ChatController, messageId: Long, button: MessageButton) {
+    val title = button.text.ifBlank { stringResource(Res.string.meerbot_rate) }
+    val thumbs = button.scale == "thumbs"
+    fun label(score: Int) = if (thumbs) (if (score == 5) "👍" else "👎") else "$score ★"
+    Text(title, style = MaterialTheme.typography.labelLarge)
+    if (button.value != null) {
+        Text(stringResource(Res.string.meerbot_rated, label(button.value)))
+    } else {
+        FlowRow {
+            button.scores.forEach { score ->
+                TextButton(
+                    onClick = { controller.rate(messageId, button, score) },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                    contentPadding = PaddingValues(4.dp),
+                ) { Text(label(score)) }
             }
         }
     }

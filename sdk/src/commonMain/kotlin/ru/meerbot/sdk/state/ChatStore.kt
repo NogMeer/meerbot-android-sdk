@@ -40,7 +40,7 @@ data class ChatMessage(
      */
     val attachments: List<Attachment> = emptyList(),
     /**
-     * Кнопки-ссылки — только у рассылки бэкенда приложения ([isBroadcast]). Последний параметр
+     * Кнопки ссылок, ответов и оценки — только у рассылки бэкенда приложения ([isBroadcast]). Последний параметр
      * по той же причине, что [serverId].
      */
     val buttons: List<MessageButton> = emptyList(),
@@ -101,6 +101,14 @@ class ChatStore {
     val messages: List<ChatMessage> get() = _state.value.messages
     val mode: ChatMode get() = _state.value.mode
     val sending: Boolean get() = _state.value.sending
+
+    internal fun recordRating(messageId: Long, buttonId: String, value: Int) = _state.update { current ->
+        current.copy(messages = current.messages.map { message ->
+            if (message.serverId != messageId) message else message.copy(buttons = message.buttons.map {
+                if (it.id == buttonId) it.copy(value = value) else it
+            })
+        })
+    }
 
     fun setDraft(text: String) = _state.update { it.copy(draft = text) }
 
@@ -406,7 +414,16 @@ class ChatStore {
             val byIdOnly = clientIdsSupported
             for (index in items.indices.reversed()) {
                 val item = items[index]
-                if (item.serverId != null && merged.any { it.serverId == item.serverId }) {
+                val existing = if (item.serverId == null) -1 else merged.indexOfFirst { it.serverId == item.serverId }
+                if (existing >= 0) {
+                    // Повторная история может закрыть оценку, но устаревшая не должна открыть её снова.
+                    val rating = item.buttons.firstOrNull { it.type == "rating" && it.value != null }
+                    if (rating != null) {
+                        val row = merged[existing]
+                        merged[existing] = row.copy(buttons = row.buttons.map {
+                            if (it.type == "rating" && it.id == rating.id) rating else it
+                        })
+                    }
                     recognized += index
                     continue
                 }

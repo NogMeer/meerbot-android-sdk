@@ -48,6 +48,52 @@ class ApiClientTest {
         server.shutdown()
     }
 
+    @Test
+    fun `регистрация даёт вопросы история даёт диалог ответы не смешивают два типа ссылок`() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            """{"deviceId":"42","jwt":"jwt","expiresIn":900,"chat":{"quickReplies":[{"id":"a","text":"Вопрос"}]}}"""
+        ))
+        server.enqueue(MockResponse().setBody("""{"messages":[],"conversationId":54}"""))
+        repeat(2) { server.enqueue(sse("data: [DONE]\n\n")) }
+        val api = client()
+        api.history()
+        assertEquals(54L, api.conversationIds.value)
+        assertEquals("Вопрос", api.quickReplies.value.single().text)
+        server.takeRequest()
+        server.takeRequest()
+        api.sendMessage("Вопрос", null, emptyList(), ApiClient.ChatTap("a")).toList()
+        val question = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("a", question.getString("quickReplyId"))
+        assertFalse(question.has("button"))
+        api.sendMessage("Да", null, emptyList(), ApiClient.ChatTap("2", 123)).toList()
+        val reply = JSONObject(server.takeRequest().body.readUtf8())
+        assertFalse(reply.has("quickReplyId"))
+        assertEquals(123, reply.getJSONObject("button").getInt("messageId"))
+        assertEquals("2", reply.getJSONObject("button").getString("buttonId"))
+    }
+
+    @Test
+    fun `клик принимает 204 а оценка при конфликте берётся с сервера`() = runBlocking {
+        server.enqueue(registerResponse())
+        server.enqueue(MockResponse().setResponseCode(204))
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"already_rated"},"value":1}"""))
+        server.enqueue(MockResponse().setBody("""{"value":4}"""))
+        val api = client()
+        assertNull(api.action(24, "img", attachment = true))
+        server.takeRequest()
+        val banner = server.takeRequest()
+        assertEquals("/api/v1/mobile/actions", banner.path)
+        assertEquals("Bearer jwt-1", banner.getHeader("Authorization"))
+        val body = JSONObject(banner.body.readUtf8())
+        assertEquals("img", body.getString("attachmentId"))
+        assertFalse(body.has("buttonId"))
+        assertEquals(1, api.action(24, "0", score = 5))
+        val rating = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("rating", rating.getString("type"))
+        assertEquals(5, rating.getInt("value"))
+        assertEquals(4, api.action(25, "1", score = 4))
+    }
+
     private fun client(
         logoutFlag: LogoutFlagStore = InMemoryLogoutFlagStore(),
         seq: IdentitySeqStore = InMemoryIdentitySeqStore(),

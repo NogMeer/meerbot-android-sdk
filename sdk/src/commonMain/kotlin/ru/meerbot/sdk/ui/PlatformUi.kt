@@ -97,3 +97,6 @@ internal fun safeFileName(raw: String): String {
     val cleaned = base.map { c -> if (c < ' ' || c in "<>:\"|?*") '_' else c }.joinToString("").trim()
     return if (cleaned.isEmpty() || cleaned.all { it == '.' }) "file" else cleaned
 }
+
+@Composable
+internal expect fun ChatImage(bytes: ByteArray, bitmap: ImageBitmap, contentDescription: String?, modifier: Modifier)

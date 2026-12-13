@@ -4,7 +4,7 @@
 и для desktop (Windows, Compose Multiplatform), потоковые ответы (SSE), подключение менеджера,
 вложения, догон истории после обрыва связи.
 
-**Статус:** `0.6.0` — Kotlin Multiplatform: таргеты `android` и `desktop` (JVM, Windows).
+**Статус:** `0.8.0` — Kotlin Multiplatform: таргеты `android` и `desktop` (JVM, Windows).
 Работает на собственном канале платформы (`mobile_app`): один ключ, свои эндпоинты, свой
 диалог на устройство; выход и смена пользователя отвязывают устройство. Не сделано: Play
 Integrity, cert pinning. См. [Границы](#границы-текущей-версии).
@@ -55,17 +55,17 @@ Integrity, cert pinning. См. [Границы](#границы-текущей-�
 ```kotlin
 // Android-приложение
 dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-android:0.6.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-android:0.8.0")
 }
 
 // Desktop (Compose Multiplatform, jvm)
 dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-desktop:0.6.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-desktop:0.8.0")
 }
 
 // KMP-проект с обоими таргетами — корневой модуль в commonMain, вариант выберет Gradle
 commonMain.dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk:0.6.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk:0.8.0")
 }
 ```
 
@@ -280,10 +280,32 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
 
 Контракт вебхука — [meerbot.ru/docs/mobile-sdk/webhook](https://meerbot.ru/docs/mobile-sdk/webhook).
 
-### Кнопки-ссылки и рассылка (с 0.7.0)
+### Интерактивная рассылка (0.8.0)
 
-Ваш бэкенд может сам написать пользователю — текст, картинку или видео и до трёх кнопок со
-ссылками (`POST /api/v1/mobile/outbound`, контракт — [meerbot.ru/docs/mobile-sdk/webhook](https://meerbot.ru/docs/mobile-sdk/webhook#задача-3-рассылка-пользователю-от-вашего-бэкенда)). В чате такое
+```text
+register → chat.quickReplies → приветствие → chat/stream (quickReplyId)
+история или SSE → reply → chat/stream (button.messageId, button.buttonId)
+                → rating → actions → подтверждение выбора
+                → link или image.link → onLinkTap + actions (click)
+```
+
+В собственном интерфейсе используйте компоненты `ru.meerbot.sdk.ui` внутри
+`ChatNotices(onNotice = { ... })`: `QuickReplyButtons(controller)` для приветствия,
+`MessageAttachments(controller, message, onSurface, accent)` и `MessageButtons(controller, message, accent)`
+для сообщений. Подпишитесь на `controller.conversationIds` после идентификации устройства.
+Быстрые вопросы доступны в `controller.quickReplies`, нажатия передаются методами
+`reply(question)`, `reply(messageId, button)`, `rate(messageId, button, score)` и
+`trackClick(messageId, id, attachment)`. Встроенные компоненты отправляют их автоматически.
+
+Звёзды соответствуют 1–5, 👎 и 👍 — 1 и 5. Ответ 409 `already_rated` восстанавливает
+подтверждённое значение. При ошибке оценки можно повторить выбор. Сбой учёта перехода
+записывается в лог SDK и не блокирует ссылку. GIF анимируется на Android с API 24,
+WebP с API 28. Desktop, старые версии Android для WebP и режим уменьшения движения
+показывают статическое превью.
+
+
+Ваш бэкенд может сам написать пользователю — текст, картинку или видео и до шести кнопок
+(`link`, `reply`, одна `rating`) (`POST /api/v1/mobile/outbound`, контракт — [meerbot.ru/docs/mobile-sdk/webhook](https://meerbot.ru/docs/mobile-sdk/webhook#задача-3-рассылка-пользователю-от-вашего-бэкенда)). В чате такое
 сообщение показывается служебным, кнопки — на всю ширину пузыря. Нажатие на кнопку сначала
 получает приложение:
 
@@ -388,8 +410,8 @@ demo/                               демо-приложение Android (ан�
 JitPack.
 
 ```bash
-scripts/release-android-sdk-mirror.sh 0.6.0 --dry-run   # ручной аналог публикации, только проверки
-scripts/release-android-sdk.sh 0.6.0                    # собрать артефакт локально в sdk/build/repo
+scripts/release-android-sdk-mirror.sh 0.8.0 --dry-run   # ручной аналог публикации, только проверки
+scripts/release-android-sdk.sh 0.8.0                    # собрать артефакт локально в sdk/build/repo
 ```
 
 > ⚠️ `scripts/release-android-sdk.sh` до 0.5.0 публиковал единственную публикацию

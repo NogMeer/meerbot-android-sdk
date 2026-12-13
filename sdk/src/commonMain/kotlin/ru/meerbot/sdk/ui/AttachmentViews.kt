@@ -8,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,7 +42,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,7 +61,7 @@ import java.util.Locale
  * (иконка/расширение + имя + размер) со скачиванием по тапу.
  */
 @Composable
-internal fun MessageAttachments(
+fun MessageAttachments(
     controller: ChatController,
     message: ChatMessage,
     onSurface: Color,
@@ -100,6 +98,7 @@ private fun AttachmentImage(
     attachment: Attachment,
 ) {
     val imageDescription = stringResource(Res.string.meerbot_attachment_image)
+    val open = linkHandler(controller)
     var viewerOpen by remember { mutableStateOf(false) }
     // Ключ включает serverId: локальная строка получает его после подтверждения, и тогда картинку
     // можно догрузить из сети, даже если байты из кэша уже вытеснены.
@@ -129,15 +128,18 @@ private fun AttachmentImage(
             .aspectRatio(aspect.coerceIn(MIN_PREVIEW_ASPECT, MAX_PREVIEW_ASPECT))
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .then(if (ready != null) Modifier.clickable { viewerOpen = true } else Modifier)
+            .then(if (ready != null) Modifier.clickable {
+                if (attachment.link != null) open(messageServerId, attachment.mediaId, attachment.link, true)
+                else viewerOpen = true
+            } else Modifier)
             .semantics { contentDescription = imageDescription },
         contentAlignment = Alignment.Center,
     ) {
         when (val state = load) {
-            is ImageLoad.Ready -> Image(
+            is ImageLoad.Ready -> ChatImage(
+                bytes = state.bytes,
                 bitmap = state.bitmap,
                 contentDescription = null,
-                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
             ImageLoad.Loading -> CircularProgressIndicator(
@@ -183,10 +185,10 @@ private fun ImageViewer(bytes: ByteArray, attachment: Attachment, onClose: () ->
         ) {
             val bitmap = full
             if (bitmap != null) {
-                Image(
+                ChatImage(
+                    bytes = bytes,
                     bitmap = bitmap,
                     contentDescription = stringResource(Res.string.meerbot_attachment_image),
-                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().padding(16.dp),
                 )
             } else {

@@ -9,6 +9,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import ru.meerbot.sdk.state.QuickReply
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -223,9 +226,13 @@ class ApiClient internal constructor(
     internal var unavailableRetryDelay: suspend (Long) -> Unit = { delay(it) }
 
     /** Диалог текущего устройства. Приходит из `meta`; в запросы НЕ уходит. */
-    @Volatile
-    var conversationId: Long? = null
-        private set
+    private val conversation = MutableStateFlow<Long?>(null)
+    internal val conversationIds = conversation.asStateFlow()
+    private val suggestions = MutableStateFlow<List<QuickReply>>(emptyList())
+    internal val quickReplies = suggestions.asStateFlow()
+    var conversationId: Long?
+        get() = conversation.value
+        private set(value) { conversation.value = value }
 
     /**
      * Запомнить id диалога из пуша (`MeerBot.handlePush`). В запросы он по-прежнему не уходит
@@ -276,6 +283,7 @@ class ApiClient internal constructor(
                 generation++
                 invalidateToken()
                 conversationId = null
+                suggestions.value = emptyList()
                 lastMessageId = null
                 identityStatus = IdentityStatus.NotProvided
                 return
@@ -333,6 +341,8 @@ class ApiClient internal constructor(
     internal fun retire() {
         synchronized(sessionLock) {
             retired = true
+            conversationId = null
+            suggestions.value = emptyList()
             generation++
             invalidateToken()
         }
@@ -386,6 +396,7 @@ class ApiClient internal constructor(
             generation++
             invalidateToken()
             conversationId = null
+            suggestions.value = emptyList()
             lastMessageId = null
             identityStatus = IdentityStatus.NotProvided
         }
@@ -510,8 +521,10 @@ class ApiClient internal constructor(
             if (previousDevice != null && previousDevice != deviceId) {
                 deviceRevision++
                 conversationId = null
+                suggestions.value = emptyList()
                 lastMessageId = null
             }
+            suggestions.value = parseQuickReplies(json.optJSONObject("chat")?.optJSONArray("quickReplies"))
             lastDeviceId = deviceId
             // Свежий токен того же человека пришёл в полёте: JWT отдаём ждущему запросу (связь
             // та же), но не кэшируем — следующий запрос зарегистрируется со свежим токеном.
@@ -566,6 +579,7 @@ class ApiClient internal constructor(
     suspend fun history(since: Long? = null, before: Long? = null, limit: Int = 50): HistoryPage {
         require(since == null || before == null) { "since и before взаимоисключающие" }
         val startedIn = currentGeneration()
+        val initialConversation = conversationId
         val url = (config.baseUrl.trimEnd('/') + "/api/v1/mobile/messages").toHttpUrl()
             .newBuilder()
             .addQueryParameter("limit", limit.toString())
@@ -609,6 +623,11 @@ class ApiClient internal constructor(
         // Страница, запрошенная до смены человека, курсор нового не двигает. Страница старых
         // (`before`) — тоже: курсор догона — самое новое сообщение, а не последнее прочитанное.
         if (before == null) {
+            synchronized(sessionLock) {
+                if (generation == startedIn && conversationId == initialConversation && json.has("conversationId")) {
+                    conversationId = json.optLongOrNull("conversationId")?.takeIf { it > 0 }
+                }
+            }
             messages.lastOrNull()?.let { last ->
                 synchronized(sessionLock) { if (generation == startedIn) lastMessageId = last.id }
             }
@@ -695,6 +714,7 @@ class ApiClient internal constructor(
         text: String,
         clientMessageId: String?,
         uploadIds: List<String>,
+        tap: ChatTap? = null,
     ): Flow<ChatStreamEvent> = flow<StreamSignal> {
         // Ошибка — последним элементом того же канала, а не исключением из `flowOn`: упавший
         // апстрим `flowOn` отменяет сборщика, и кадры, уже лежащие в буфере, пропадают. Занятый
@@ -704,6 +724,7 @@ class ApiClient internal constructor(
                 text = text,
                 clientMessageId = clientMessageId,
                 uploadIds = uploadIds,
+                tap = tap,
                 allowReauthorize = true,
                 allowUnavailableRetry = true,
                 collector = { event -> emit(StreamSignal.Event(event)) },
@@ -727,6 +748,47 @@ class ApiClient internal constructor(
         class Failed(val error: Throwable) : StreamSignal()
     }
 
+    internal data class ChatTap(val id: String, val messageId: Long? = null)
+
+    /** 409 однозначно подтверждает прежний выбор, 204 — клик без тела ответа. */
+    internal suspend fun action(
+        messageId: Long,
+        id: String,
+        attachment: Boolean = false,
+        score: Int? = null,
+    ): Int? {
+        val epoch = currentGeneration()
+        val body = JSONObject()
+            .put("type", if (score == null) "click" else "rating")
+            .put("messageId", messageId)
+            .put(if (attachment) "attachmentId" else "buttonId", id)
+        if (score != null) body.put("value", score)
+        suspend fun request(): Int? {
+            val token = validToken()
+            if (epoch != currentGeneration()) throw MeerBotError.Cancelled
+            val raw = execute(newRequest("/api/v1/mobile/actions")
+                .post(body.toString().toRequestBody(JSON))
+                .header("Authorization", "Bearer $token")
+                .build())
+            if (score == null && raw.code == 204) return null
+            val result = if (raw.code == 409 && score != null) {
+                val conflict = runCatching { JSONObject(raw.text.orEmpty()) }.getOrNull()
+                if (conflict?.optJSONObject("error")?.optString("code") != "already_rated") {
+                    throw decodeError(raw.code, raw.text)
+                }
+                conflict
+            } else parseJson(raw)
+            return result.optInt("value").takeIf { it in 1..5 } ?: throw MeerBotError.InvalidResponse
+        }
+        return try {
+            request()
+        } catch (error: MeerBotError) {
+            if (!error.isExpiredToken || epoch != currentGeneration()) throw error
+            invalidateToken()
+            request()
+        }
+    }
+
     private fun currentGeneration(): Int = synchronized(sessionLock) { generation }
 
     /** Почему запрос потока нужно повторить, не отдав вызывающему ни одного кадра. */
@@ -743,12 +805,17 @@ class ApiClient internal constructor(
         text: String,
         clientMessageId: String?,
         uploadIds: List<String>,
+        tap: ChatTap?,
         allowReauthorize: Boolean,
         allowUnavailableRetry: Boolean,
         collector: FlowCollector<ChatStreamEvent>,
         startedIn: Int,
     ) {
         val body = JSONObject().put("message", text)
+        if (tap != null) {
+            if (tap.messageId == null) body.put("quickReplyId", tap.id)
+            else body.put("button", JSONObject().put("messageId", tap.messageId).put("buttonId", tap.id))
+        }
         clientMessageId?.let { body.put("clientMessageId", it) }
         if (uploadIds.isNotEmpty()) body.put("uploadIds", JSONArray(uploadIds))
 
@@ -804,11 +871,11 @@ class ApiClient internal constructor(
             null -> Unit
             StreamRetry.Reauthorize -> {
                 invalidateToken()
-                runStream(text, clientMessageId, uploadIds, allowReauthorize = false, allowUnavailableRetry, collector, startedIn)
+                runStream(text, clientMessageId, uploadIds, tap, allowReauthorize = false, allowUnavailableRetry, collector, startedIn)
             }
             is StreamRetry.Unavailable -> {
                 unavailableRetryDelay(retry.delayMs)
-                runStream(text, clientMessageId, uploadIds, allowReauthorize, allowUnavailableRetry = false, collector, startedIn)
+                runStream(text, clientMessageId, uploadIds, tap, allowReauthorize, allowUnavailableRetry = false, collector, startedIn)
             }
         }
     }

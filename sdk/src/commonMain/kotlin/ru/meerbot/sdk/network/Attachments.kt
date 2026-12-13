@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import ru.meerbot.sdk.state.Attachment
 import ru.meerbot.sdk.state.MessageButton
+import ru.meerbot.sdk.state.QuickReply
 import java.net.URI
 
 /**
@@ -55,6 +56,7 @@ internal fun parseAttachments(array: JSONArray?): List<Attachment> {
             width = item.optIntOrNull("width"),
             height = item.optIntOrNull("height"),
             duration = item.optIntOrNull("duration"),
+            link = item.safeLink("link"),
         )
     }
     return result
@@ -66,22 +68,47 @@ private fun JSONObject.optStringOrNull(key: String): String? =
 private fun JSONObject.optIntOrNull(key: String): Int? =
     if (isNull(key) || !has(key)) null else optInt(key).takeIf { it > 0 }
 
-/**
- * Разбор `buttons` из истории и `manager_message`. Запись без текста или со ссылкой без схемы
- * пропускается: кнопка, которая ничего не открывает, хуже её отсутствия. Больше
- * [MessageButton.MAX_COUNT] — обрезается.
- */
-internal fun parseButtons(array: JSONArray?): List<MessageButton> {
-    if (array == null || array.length() == 0) return emptyList()
-    val result = ArrayList<MessageButton>(MessageButton.MAX_COUNT)
-    for (i in 0 until array.length()) {
-        val item = array.optJSONObject(i) ?: continue
-        val text = item.optStringOrNull("text")?.takeIf { it.isNotBlank() } ?: continue
-        val url = item.optStringOrNull("url") ?: continue
-        val scheme = runCatching { URI(url).scheme }.getOrNull()
-        if (scheme.isNullOrEmpty()) continue
-        result += MessageButton(text = text, url = url)
-        if (result.size == MessageButton.MAX_COUNT) break
+private val blockedSchemes = setOf(
+    "http", "javascript", "vbscript", "data", "file", "blob", "about",
+    "content", "intent", "android-app", "jar", "ftp", "ws", "wss",
+)
+
+private fun JSONObject.safeLink(key: String): String? {
+    val raw = opt(key) as? String ?: return null
+    val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme in blockedSchemes || uri.userInfo != null || (scheme == "https" && uri.host == null)) return null
+    return raw
+}
+
+private val actionId = Regex("[A-Za-z0-9_-]{1,64}")
+private fun JSONObject.actionId() = (opt("id") as? String)?.takeIf { actionId.matches(it) }
+private fun JSONObject.label() = (opt("text") as? String)?.takeIf { it.isNotBlank() }
+
+internal fun parseQuickReplies(array: JSONArray?): List<QuickReply> = buildList {
+    for (i in 0 until (array?.length() ?: 0)) {
+        val item = array?.optJSONObject(i) ?: continue
+        add(QuickReply(item.actionId() ?: continue, item.label() ?: continue))
+        if (size == 8) break
     }
-    return result
+}
+
+/** Общая точка для истории и потока. Старый формат {text, url} остаётся ссылкой. */
+internal fun parseButtons(array: JSONArray?): List<MessageButton> = buildList {
+    for (i in 0 until (array?.length() ?: 0)) {
+        val item = array?.optJSONObject(i) ?: continue
+        val id = item.actionId()
+        val text = item.label()
+        when (item.optString("type", "link")) {
+            "link" -> add(MessageButton(text ?: continue, item.safeLink("url") ?: continue, id))
+            "reply" -> add(MessageButton(text ?: continue, id = id ?: continue, type = "reply"))
+            "rating" -> {
+                val scale = item.optString("scale")
+                if (scale != "stars" && scale != "thumbs") continue
+                val button = MessageButton(text.orEmpty(), id = id ?: continue, type = "rating", scale = scale)
+                add(button.copy(value = item.optInt("value").takeIf { it in button.scores }))
+            }
+        }
+        if (size == MessageButton.MAX_COUNT) break
+    }
 }

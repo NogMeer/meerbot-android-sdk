@@ -189,11 +189,73 @@ class ChatController internal constructor(
         catchUpSuspended = false
         stop()
         pendingOutgoing.clear()
+        pendingTap = null
         store.resetForIdentityChange()
         if (wasVisible) start()
     }
 
     fun setDraft(text: String) = store.setDraft(text)
+
+    val conversationIds: StateFlow<Long?> get() = client.conversationIds
+    val quickReplies: StateFlow<List<QuickReply>> get() = client.quickReplies
+    private var pendingTap: Pair<String, ApiClient.ChatTap>? = null
+    private val ratingRequests = mutableSetOf<Triple<Int, Long, String>>()
+
+    @MainThread
+    fun reply(messageId: Long, button: MessageButton) {
+        if (button.type != "reply" || button.id == null) return
+        sendTap(button.text, ApiClient.ChatTap(button.id, messageId))
+    }
+
+    @MainThread
+    fun reply(question: QuickReply) {
+        if (question in quickReplies.value) sendTap(question.text, ApiClient.ChatTap(question.id))
+    }
+
+    private fun sendTap(text: String, tap: ApiClient.ChatTap) {
+        if (store.sending || store.mode == ChatMode.Closed) return
+        store.setRetryable(null)
+        val row = store.appendUserMessage(text)
+        pendingTap = row.id to tap
+        run(text, row.id)
+    }
+
+    @MainThread
+    fun rate(messageId: Long, button: MessageButton, score: Int) {
+        val id = button.id ?: return
+        if (button.type != "rating" || button.value != null || score !in button.scores) return
+        val epoch = identityEpoch.get()
+        val key = Triple(epoch, messageId, id)
+        if (!ratingRequests.add(key)) return
+        scope.launch {
+            try {
+                if (identityEpoch.get() != epoch) return@launch
+                val confirmed = client.action(messageId, id, score = score)
+                if (confirmed !in button.scores) throw MeerBotError.InvalidResponse
+                if (identityEpoch.get() == epoch && confirmed != null) store.recordRating(messageId, id, confirmed)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (identityEpoch.get() == epoch) store.setError(chatError(error))
+            } finally {
+                ratingRequests.remove(key)
+            }
+        }
+    }
+
+    @MainThread
+    fun trackClick(messageId: Long, id: String, attachment: Boolean = false) {
+        val epoch = identityEpoch.get()
+        scope.launch {
+            try {
+                if (identityEpoch.get() == epoch) client.action(messageId, id, attachment)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                SdkLog.warn("click_failed: ${error.javaClass.simpleName}")
+            }
+        }
+    }
 
     /**
      * Байты выбранных вложений, ждущие загрузки, по id строки ленты. Держатся до тех пор, пока
@@ -493,7 +555,8 @@ class ChatController internal constructor(
                 // «Повторить», а текст и вложения не потеряются. Повтор грузит заново; тот же
                 // `clientMessageId` не даст серверу дубля.
                 val uploadIds = outgoing.map { client.uploadAttachment(it.bytes, it.fileName, it.mime).uploadId }
-                client.sendMessage(text, clientMessageId, uploadIds).collect {
+                val tap = pendingTap?.takeIf { it.first == userMessageId }?.second
+                client.sendMessage(text, clientMessageId, uploadIds, tap).collect {
                     handle(it, userMessageId, placeholderId, outcome)
                 }
                 outcome.serverFinished = true

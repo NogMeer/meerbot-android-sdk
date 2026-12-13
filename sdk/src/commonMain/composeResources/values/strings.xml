@@ -59,4 +59,6 @@
     <string name="meerbot_new_messages">Новые сообщения</string>
     <string name="meerbot_message_broadcast">Сообщение приложения</string>
     <string name="meerbot_link_no_handler">Нет приложения, чтобы открыть ссылку.</string>
+    <string name="meerbot_rate">Оцените ответ</string>
+    <string name="meerbot_rated">Ваша оценка — %1$s</string>
 </resources>

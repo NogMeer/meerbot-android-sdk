@@ -88,11 +88,14 @@ class AttachmentsTest {
                   {"text":"1","url":"https://a.example/1"},
                   {"text":"2","url":"https://a.example/2"},
                   {"text":"3","url":"myapp://3"},
-                  {"text":"4","url":"https://a.example/4"}
+                  {"text":"4","url":"https://a.example/4"},
+                  {"text":"5","url":"https://a.example/5"},
+                  {"text":"6","url":"https://a.example/6"},
+                  {"text":"7","url":"https://a.example/7"}
                 ]"""
             )
         )
-        assertEquals(listOf("1", "2", "3"), buttons.map { it.text })
+        assertEquals(listOf("1", "2", "3", "4", "5", "6"), buttons.map { it.text })
         assertEquals("myapp://3", buttons[2].url)
     }
 
@@ -100,5 +103,25 @@ class AttachmentsTest {
     fun `кнопок нет — пустой список`() {
         assertTrue(parseButtons(null).isEmpty())
         assertTrue(parseButtons(JSONArray()).isEmpty())
+    }
+
+    @Test
+    fun `формат 08 фильтрует небезопасные ссылки и не теряет оценки без подписи`() {
+        val buttons = parseButtons(JSONArray("""[
+            {"type":"link","id":"0","url":"intent://evil","text":"опасно"},
+            {"type":"link","id":"1","url":"https://example.org","text":"Сайт"},
+            {"type":"reply","id":"2","text":"Помощь"},
+            {"type":"rating","id":"3","scale":"thumbs","value":5},
+            {"type":"reply","id":"!","text":"плохо"},
+            {"type":"unknown","text":"нет","url":"myapp://plan"}
+        ]"""))
+        assertEquals(listOf("link","reply","rating"), buttons.map { it.type })
+        assertEquals(listOf(1,5), buttons.last().scores)
+        assertEquals(5, buttons.last().value)
+        val attachments = parseAttachments(JSONArray("""[
+            {"mediaId":"b","mime":"image/gif","link":"myapp://plan"},
+            {"mediaId":"x","mime":"image/webp","link":"file:///secret"}
+        ]"""))
+        assertEquals(listOf("myapp://plan", null), attachments.map { it.link })
     }
 }
