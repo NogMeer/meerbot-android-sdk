@@ -493,7 +493,9 @@ class ChatStore {
                 val existing = if (item.serverId == null) -1 else merged.indexOfFirst { it.serverId == item.serverId }
                 if (existing >= 0) {
                     val existingRow = merged[existing]
+                    // meta подтверждает id раньше, чем история приносит реальные mediaId.
                     merged[existing] = existingRow.copy(
+                        attachments = item.attachments.ifEmpty { existingRow.attachments },
                         replyTo = item.replyTo ?: existingRow.replyTo,
                         reaction = if (updateReactions) item.reaction else existingRow.reaction,
                         managerReaction = if (updateReactions) item.managerReaction else existingRow.managerReaction,
@@ -517,6 +519,7 @@ class ChatStore {
                     if (localIdx >= 0) {
                         merged[localIdx] = merged[localIdx].copy(
                             serverId = item.serverId,
+                            attachments = item.attachments.ifEmpty { merged[localIdx].attachments },
                             replyTo = item.replyTo ?: merged[localIdx].replyTo,
                             reaction = item.reaction,
                             managerReaction = item.managerReaction,
@@ -531,6 +534,7 @@ class ChatStore {
                 if (localIdx >= 0) {
                     merged[localIdx] = merged[localIdx].copy(
                         serverId = item.serverId, failed = false,
+                        attachments = item.attachments.ifEmpty { merged[localIdx].attachments },
                         replyTo = item.replyTo ?: merged[localIdx].replyTo, reaction = item.reaction,
                         managerReaction = item.managerReaction,
                     )
