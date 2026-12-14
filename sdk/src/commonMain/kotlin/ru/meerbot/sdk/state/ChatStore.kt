@@ -44,9 +44,30 @@ data class ChatMessage(
      * по той же причине, что [serverId].
      */
     val buttons: List<MessageButton> = emptyList(),
+    val replyTo: MessageQuote? = null,
+    val reaction: String? = null,
 ) {
     /** Рассылка бэкенда приложения (`POST /api/v1/mobile/outbound`): служебное сообщение. */
     val isBroadcast: Boolean get() = role == "system" && author == "system"
+
+    val supportsInteractions: Boolean get() = (serverId ?: 0) > 0 && !failed && !streaming &&
+        (role == "user" || role == "assistant" || isBroadcast)
+
+    /** Короткая локальная копия до прихода серверной цитаты. Не разрезаем суррогатные пары. */
+    fun quote(): MessageQuote? {
+        val source = serverId?.takeIf { supportsInteractions } ?: return null
+        val preview = content.trim().replace(Regex("\\s+"), " ")
+        val count = minOf(preview.codePointCount(0, preview.length), MAX_QUOTE_CODEPOINTS)
+        return MessageQuote(source, author ?: role, preview.substring(0, preview.offsetByCodePoints(0, count)))
+    }
+}
+
+private const val MAX_QUOTE_CODEPOINTS = 200
+
+data class MessageQuote(val id: Long, val authorKind: String, val text: String)
+
+object MessageReactions {
+    val allowed = listOf("👍", "👎", "❤️", "😂", "😮", "🙏")
 }
 
 enum class ChatMode(val raw: String) {
@@ -101,6 +122,12 @@ class ChatStore {
     val messages: List<ChatMessage> get() = _state.value.messages
     val mode: ChatMode get() = _state.value.mode
     val sending: Boolean get() = _state.value.sending
+
+    internal fun recordReaction(messageId: Long, emoji: String?) = _state.update { current ->
+        current.copy(messages = current.messages.map { row ->
+            if (row.serverId == messageId) row.copy(reaction = emoji) else row
+        })
+    }
 
     internal fun recordRating(messageId: Long, buttonId: String, value: Int) = _state.update { current ->
         current.copy(messages = current.messages.map { message ->
@@ -226,8 +253,11 @@ class ChatStore {
         return messages.any { (it.serverId ?: 0L) > serverId }
     }
 
-    fun appendUserMessage(content: String, attachments: List<Attachment> = emptyList()): ChatMessage {
-        val msg = ChatMessage(role = "user", content = content, attachments = attachments)
+    fun appendUserMessage(content: String, attachments: List<Attachment> = emptyList()): ChatMessage =
+        appendUserMessage(content, attachments, null)
+
+    internal fun appendUserMessage(content: String, attachments: List<Attachment>, replyTo: MessageQuote?): ChatMessage {
+        val msg = ChatMessage(role = "user", content = content, attachments = attachments, replyTo = replyTo)
         _state.update { it.copy(messages = it.messages + msg) }
         rememberEchoFloor(msg.id)
         return msg
@@ -415,7 +445,11 @@ class ChatStore {
      * остаётся: повтор с тем же id безопасен (сервер не сохранит сообщение дважды и догенерирует
      * ответ, только если его нет).
      */
-    internal fun mergeServerMessages(items: List<ChatMessage>, clientIds: Map<Long, String>): Int {
+    internal fun mergeServerMessages(
+        items: List<ChatMessage>,
+        clientIds: Map<Long, String>,
+        updateReactions: Boolean = true,
+    ): Int {
         var added = 0
         var confirmedNow: List<String> = emptyList()
         _state.update { current ->
@@ -427,6 +461,11 @@ class ChatStore {
                 val item = items[index]
                 val existing = if (item.serverId == null) -1 else merged.indexOfFirst { it.serverId == item.serverId }
                 if (existing >= 0) {
+                    val existingRow = merged[existing]
+                    merged[existing] = existingRow.copy(
+                        replyTo = item.replyTo ?: existingRow.replyTo,
+                        reaction = if (updateReactions) item.reaction else existingRow.reaction,
+                    )
                     // Повторная история может закрыть оценку, но устаревшая не должна открыть её снова.
                     val rating = item.buttons.firstOrNull { it.type == "rating" && it.value != null }
                     if (rating != null) {
@@ -444,7 +483,11 @@ class ChatStore {
                         it.serverId == null && it.role == "user" && it.id.equals(clientId, ignoreCase = true)
                     }
                     if (localIdx >= 0) {
-                        merged[localIdx] = merged[localIdx].copy(serverId = item.serverId)
+                        merged[localIdx] = merged[localIdx].copy(
+                            serverId = item.serverId,
+                            replyTo = item.replyTo ?: merged[localIdx].replyTo,
+                            reaction = item.reaction,
+                        )
                         confirmed += merged[localIdx].id
                         recognized += index
                     }
@@ -453,7 +496,10 @@ class ChatStore {
                 if (byIdOnly && item.role == "user") continue
                 val localIdx = indexOfLocalTwin(merged, item)
                 if (localIdx >= 0) {
-                    merged[localIdx] = merged[localIdx].copy(serverId = item.serverId, failed = false)
+                    merged[localIdx] = merged[localIdx].copy(
+                        serverId = item.serverId, failed = false,
+                        replyTo = item.replyTo ?: merged[localIdx].replyTo, reaction = item.reaction,
+                    )
                     recognized += index
                 }
             }

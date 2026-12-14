@@ -25,6 +25,7 @@ import org.junit.Before
 import org.junit.Test
 import ru.meerbot.sdk.resources.*
 import ru.meerbot.sdk.network.ApiClient
+import ru.meerbot.sdk.network.MeerBotError
 import ru.meerbot.sdk.network.MeerBotConfiguration
 import ru.meerbot.sdk.testing.ScriptedDispatcher
 import ru.meerbot.sdk.testing.TestMainThread
@@ -144,6 +145,84 @@ class ChatControllerTest {
         assertEquals("мы на связи", controller.state.value.messages.single().content)
         assertEquals("/api/v1/mobile/register", server.takeRequest().path)
         assertTrue(server.takeRequest().path!!.startsWith("/api/v1/mobile/messages"))
+    }
+
+    @Test
+    fun `история сохраняет цитату и реакцию и отвергает недопустимые поля`() {
+        val reply = JSONObject(row(8L)).put("replyTo", JSONObject()
+            .put("id", 7).put("authorKind", "manager").put("text", "Ответ поддержки")).put("reaction", "❤️")
+        val malformed = JSONObject(row(9L)).put("replyTo", JSONObject()
+            .put("id", -1).put("authorKind", "manager").put("text", "x")).put("reaction", "???")
+        val controller = started(messages = "$reply,$malformed")
+        val (first, second) = controller.state.value.messages
+        assertEquals(MessageQuote(7L, "manager", "Ответ поддержки"), first.replyTo)
+        assertEquals("❤️", first.reaction)
+        assertNull(second.replyTo)
+        assertNull(second.reaction)
+        val store = ChatStore()
+        store.replaceAll(listOf(first))
+        store.recordReaction(8L, "👍")
+        store.mergeServerMessages(listOf(first), emptyMap(), updateReactions = false)
+        assertEquals("👍", store.messages.single().reaction)
+        store.mergeServerMessages(listOf(first.copy(reaction = null)))
+        assertNull(store.messages.single().reaction)
+        assertEquals(first.replyTo, store.messages.single().replyTo)
+    }
+
+    @Test
+    fun `повтор передаёт прежний номер цитаты и ключ без подстановки цитаты в текст`() {
+        val controller = started(messages = row(7L, "текст"))
+        server.takeRequest()
+        server.takeRequest()
+        assertEquals(false, main.run { controller.sendReply("ответ", emptyList(), 404L) })
+        server.enqueue(ScriptedDispatcher.error(502, "bad_gateway"))
+        assertTrue(main.run { controller.sendReply("ответ", emptyList(), 7L) })
+        await(controller) { it.retryable != null }
+        val failed = controller.state.value.messages.single { it.failed }
+        assertEquals(MessageQuote(7L, "ai", "текст"), failed.replyTo)
+        val initial = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(7L, initial.getLong("replyToMessageId"))
+        assertEquals("ответ", initial.getString("message"))
+        server.enqueue(sse("data: {\"choices\":[{\"delta\":{\"content\":\"готово\"}}]}\n\ndata: [DONE]\n\n"))
+        server.enqueue(history())
+        main.run { controller.retry() }
+        await(controller) { !it.sending && it.messages.any { m -> m.content == "готово" } }
+        val retry = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(7L, retry.getLong("replyToMessageId"))
+        assertEquals(initial.getString("clientMessageId"), retry.getString("clientMessageId"))
+        assertEquals(failed.replyTo, controller.state.value.messages.single { it.role == "user" }.replyTo)
+    }
+
+    @Test
+    fun `реакция изменяется только после подтверждения сервера и снимается явным null`() {
+        val controller = started(messages = row(7L))
+        server.takeRequest()
+        server.takeRequest()
+        fun put(emoji: String?, response: MockResponse): Throwable? {
+            server.enqueue(response)
+            val error = main.runSuspending { runCatching { controller.setReaction(7L, emoji) }.exceptionOrNull() }
+            val request = server.takeRequest()
+            assertEquals("PUT", request.method)
+            assertEquals("/api/v1/mobile/messages/7/reaction", request.path)
+            assertEquals("Bearer jwt-1", request.getHeader("Authorization"))
+            val body = JSONObject(request.body.readUtf8())
+            assertTrue(body.has("emoji"))
+            if (emoji == null) assertTrue(body.isNull("emoji")) else assertEquals(emoji, body.getString("emoji"))
+            return error
+        }
+        fun confirmation(id: Long, value: String?) = MockResponse().setBody(JSONObject()
+            .put("messageId", id).put("reaction", value ?: JSONObject.NULL).toString())
+        fun current() = controller.state.value.messages.single().reaction
+        assertNull(put("👍", confirmation(7, "👍")))
+        assertEquals("👍", current())
+        assertTrue(put("😂", confirmation(8, "😂")) is MeerBotError.InvalidResponse)
+        assertEquals("👍", current())
+        assertTrue(put(null, ScriptedDispatcher.error(404, "message_not_found")) is MeerBotError.Http)
+        assertEquals("👍", current())
+        assertNull(put("🙏", confirmation(7, "🙏")))
+        assertEquals("🙏", current())
+        assertNull(put(null, confirmation(7, null)))
+        assertNull(current())
     }
 
     private fun row(id: Long, content: String = "m$id") =

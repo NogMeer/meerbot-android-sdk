@@ -214,6 +214,8 @@ class ChatController internal constructor(
     val conversationIds: StateFlow<Long?> get() = client.conversationIds
     val quickReplies: StateFlow<List<QuickReply>> get() = client.quickReplies
     private var pendingTap: Pair<String, ApiClient.ChatTap>? = null
+    private var reactionVersion = 0L
+    private val reactionRequests = mutableSetOf<Pair<Int, Long>>()
     private val ratingRequests = mutableSetOf<Triple<Int, Long, String>>()
 
     @MainThread
@@ -233,6 +235,25 @@ class ChatController internal constructor(
         val row = store.appendUserMessage(text)
         pendingTap = row.id to tap
         run(text, row.id)
+    }
+
+    /** Изменяет только подтверждённую строку текущего треда. null снимает реакцию. */
+    @MainThread
+    suspend fun setReaction(messageId: Long, emoji: String?) {
+        val epoch = identityEpoch.get()
+        val revision = client.deviceRevision
+        val key = epoch to messageId
+        if (store.messages.none { it.serverId == messageId && it.supportsInteractions } ||
+            !reactionRequests.add(key)
+        ) throw MeerBotError.Cancelled
+        try {
+            client.setReaction(messageId, emoji)
+            if (epoch != identityEpoch.get() || revision != client.deviceRevision) throw MeerBotError.Cancelled
+            reactionVersion++
+            store.recordReaction(messageId, emoji)
+        } finally {
+            reactionRequests.remove(key)
+        }
     }
 
     @MainThread
@@ -293,9 +314,21 @@ class ChatController internal constructor(
      */
     @MainThread
     fun send(text: String, attachments: List<OutgoingAttachment>) {
+        enqueue(text, attachments, null)
+    }
+
+    /** false — исходная строка уже недоступна или отправка заблокирована, черновик надо сохранить. */
+    @MainThread
+    fun sendReply(text: String, attachments: List<OutgoingAttachment>, replyToMessageId: Long): Boolean {
+        if (replyToMessageId <= 0) return false
+        val quote = store.messages.firstOrNull { it.serverId == replyToMessageId }?.quote() ?: return false
+        return enqueue(text, attachments, quote)
+    }
+
+    private fun enqueue(text: String, attachments: List<OutgoingAttachment>, quote: MessageQuote?): Boolean {
         val trimmed = text.trim()
         val capped = attachments.take(MAX_ATTACHMENTS)
-        if ((trimmed.isEmpty() && capped.isEmpty()) || store.sending || store.mode == ChatMode.Closed) return
+        if ((trimmed.isEmpty() && capped.isEmpty()) || store.sending || store.mode == ChatMode.Closed) return false
         store.setRetryable(null)
         store.clearDraft()
         val localAttachments = capped.map { outgoing ->
@@ -309,9 +342,10 @@ class ChatController internal constructor(
                 size = outgoing.size,
             )
         }
-        val userMessage = store.appendUserMessage(trimmed, localAttachments)
+        val userMessage = store.appendUserMessage(trimmed, localAttachments, quote)
         if (capped.isNotEmpty()) pendingOutgoing[userMessage.id] = capped
         run(trimmed, userMessage.id)
+        return true
     }
 
     /**
@@ -501,6 +535,7 @@ class ChatController internal constructor(
                 reconcileDevice()
                 val revision = client.deviceRevision
                 val cursor = store.lastServerMessageId
+                val reactionAtStart = reactionVersion
                 val response = client.history(since = if (cursor > 0) cursor else null, limit = 50)
                 if (identityEpoch.get() != startedEpoch) return null
                 // Устройство сменилось, пока шёл запрос: страница отобрана по курсору прежнего
@@ -510,7 +545,7 @@ class ChatController internal constructor(
                     continue
                 }
                 store.setMode(response.mode)
-                mergeHistory(historyBatch(response))
+                mergeHistory(historyBatch(response, reactionAtStart))
                 // Без курсора сервер отдал хвост: `hasMore` значит «выше есть старее», а не
                 // «догоняй дальше» — новее хвоста ничего нет, а старое подгрузит прокрутка.
                 if (cursor <= 0L) {
@@ -563,6 +598,7 @@ class ChatController internal constructor(
         val clientMessageId = userMessageId.lowercase().takeIf { UUID_RE.matches(it) }
 
         val outgoing = pendingOutgoing[userMessageId].orEmpty()
+        val replyToMessageId = store.messages.firstOrNull { it.id == userMessageId }?.replyTo?.id
 
         streamJob = scope.launch {
             // Итог потока: закончил ли сервер сам (`[DONE]`, ошибка, таймаут, рестарт) — отличает
@@ -575,7 +611,7 @@ class ChatController internal constructor(
                 // `clientMessageId` не даст серверу дубля.
                 val uploadIds = outgoing.map { client.uploadAttachment(it.bytes, it.fileName, it.mime).uploadId }
                 val tap = pendingTap?.takeIf { it.first == userMessageId }?.second
-                client.sendMessage(text, clientMessageId, uploadIds, tap).collect {
+                client.sendMessage(text, clientMessageId, uploadIds, tap, replyToMessageId).collect {
                     handle(it, userMessageId, placeholderId, outcome)
                 }
                 outcome.serverFinished = true
@@ -858,6 +894,7 @@ class ChatController internal constructor(
         if (readBefore != null) {
             var oldest = tail.items.mapNotNull { it.serverId }.minOrNull()
             while (hasOlder && oldest != null && oldest > readBefore && older.size < MAX_UNREAD_BACKFILL_PAGES) {
+                val reactionAtStart = reactionVersion
                 val page = try {
                     client.history(before = oldest, limit = OLDER_PAGE_LIMIT)
                 } catch (e: CancellationException) {
@@ -870,7 +907,7 @@ class ChatController internal constructor(
                 }
                 // Страница от прежнего пользователя или треда — хвост тоже уже не его.
                 if (identityEpoch.get() != startedEpoch || client.deviceRevision != revision) return
-                val batch = historyBatch(page)
+                val batch = historyBatch(page, reactionAtStart)
                 older += batch
                 hasOlder = page.hasMore
                 oldest = batch.items.mapNotNull { it.serverId }.minOrNull()
@@ -884,6 +921,7 @@ class ChatController internal constructor(
     }
 
     private fun combine(batches: List<HistoryBatch>, hasMore: Boolean) = HistoryBatch(
+        reactionAtStart = batches.minOf { it.reactionAtStart },
         items = batches.flatMap { it.items },
         clientIds = batches.fold(emptyMap()) { acc, b -> acc + b.clientIds },
         clientIdsSupported = batches.any { it.clientIdsSupported },
@@ -905,13 +943,14 @@ class ChatController internal constructor(
         store.setLoadingOlder(true)
         olderJob = scope.launch {
             try {
+                val reactionAtStart = reactionVersion
                 val page = client.history(before = before, limit = if (latestFirst) LATEST_LIMIT else OLDER_PAGE_LIMIT)
                 // Сменился пользователь или устройство — страница от чужого треда.
                 if (identityEpoch.get() != startedEpoch || client.deviceRevision != revision) {
                     store.setLoadingOlder(false)
                     return@launch
                 }
-                mergeHistory(historyBatch(page))
+                mergeHistory(historyBatch(page, reactionAtStart))
                 store.setHasOlder(page.hasMore)
                 store.setLoadingOlder(false)
                 observeFeed()
@@ -951,24 +990,27 @@ class ChatController internal constructor(
      */
     private suspend fun fetchHistory(limit: Int = 50): HistoryBatch? {
         val startedEpoch = identityEpoch.get()
+        val reactionAtStart = reactionVersion
         val page = client.history(limit = limit)
         if (identityEpoch.get() != startedEpoch) return null
         // Страница — уже от текущего устройства (запрос без курсора), поэтому серверные строки
         // прежнего треда убираются перед слиянием, а не после.
         reconcileDevice()
         store.setMode(page.mode)
-        return historyBatch(page)
+        return historyBatch(page, reactionAtStart)
     }
 
     /** Страница истории, готовая к слиянию: строки и `clientMessageId` строк пользователя. */
     private class HistoryBatch(
+        val reactionAtStart: Long,
         val items: List<ChatMessage>,
         val clientIds: Map<Long, String>,
         val clientIdsSupported: Boolean,
         val hasMore: Boolean,
     )
 
-    private fun historyBatch(page: HistoryPage) = HistoryBatch(
+    private fun historyBatch(page: HistoryPage, reactionAtStart: Long) = HistoryBatch(
+        reactionAtStart = reactionAtStart,
         hasMore = page.hasMore,
         items = mapHistory(page.messages),
         clientIds = page.messages.mapNotNull { item ->
@@ -981,7 +1023,8 @@ class ChatController internal constructor(
         // Признак поддержки — по наличию ключа у строк пользователя, даже пустого: только он
         // говорит, что молчание сервера об id означает «строка не наша», а не «старый сервер».
         if (batch.clientIdsSupported) store.markClientIdsSupported()
-        return store.mergeServerMessages(batch.items, batch.clientIds)
+        // Страница, начатая до подтверждения PUT, не может откатить более новую реакцию.
+        return store.mergeServerMessages(batch.items, batch.clientIds, batch.reactionAtStart == reactionVersion)
     }
 
     private fun mapHistory(items: List<HistoryMessage>): List<ChatMessage> =
@@ -1007,6 +1050,8 @@ class ChatController internal constructor(
                 timestamp = item.createdAtMs,
                 attachments = item.attachments,
                 buttons = item.buttons,
+                replyTo = item.replyTo,
+                reaction = item.reaction,
             )
         }
 

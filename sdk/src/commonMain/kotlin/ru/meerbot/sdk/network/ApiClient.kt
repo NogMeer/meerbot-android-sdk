@@ -33,6 +33,8 @@ import org.json.JSONObject
 import ru.meerbot.sdk.state.Attachment
 import ru.meerbot.sdk.state.ChatMode
 import ru.meerbot.sdk.state.MessageButton
+import ru.meerbot.sdk.state.MessageQuote
+import ru.meerbot.sdk.state.MessageReactions
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -83,6 +85,10 @@ data class HistoryMessage(
      * конструктора публичного data-класса сломал бы приложения, собранные против 0.2.8.
      */
     var clientMessageId: String? = null
+        internal set
+    var replyTo: MessageQuote? = null
+        internal set
+    var reaction: String? = null
         internal set
 
     /**
@@ -624,6 +630,16 @@ class ApiClient internal constructor(
                     clientIdsSupported = true
                     clientMessageId = item.optStringOrNull("clientMessageId")?.lowercase()
                 }
+                replyTo = item.optJSONObject("replyTo")?.let { quote ->
+                    val sourceId = (quote.opt("id") as? Number)?.toString()?.toLongOrNull()
+                        ?.takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return@let null
+                    val author = quote.optStringOrNull("authorKind")
+                    if (author == null || author !in setOf("user", "manager", "ai", "system")) return@let null
+                    val text = quote.opt("text") as? String ?: return@let null
+                    if (text.length > 400) return@let null
+                    MessageQuote(sourceId, author, text)
+                }
+                reaction = item.optStringOrNull("reaction")?.takeIf { it in MessageReactions.allowed }
                 attachments = parseAttachments(item.optJSONArray("attachments"))
                 buttons = parseButtons(item.optJSONArray("buttons"))
             }
@@ -723,6 +739,7 @@ class ApiClient internal constructor(
         clientMessageId: String?,
         uploadIds: List<String>,
         tap: ChatTap? = null,
+        replyToMessageId: Long? = null,
     ): Flow<ChatStreamEvent> = flow<StreamSignal> {
         // Ошибка — последним элементом того же канала, а не исключением из `flowOn`: упавший
         // апстрим `flowOn` отменяет сборщика, и кадры, уже лежащие в буфере, пропадают. Занятый
@@ -733,6 +750,7 @@ class ApiClient internal constructor(
                 clientMessageId = clientMessageId,
                 uploadIds = uploadIds,
                 tap = tap,
+                replyToMessageId = replyToMessageId,
                 allowReauthorize = true,
                 allowUnavailableRetry = true,
                 collector = { event -> emit(StreamSignal.Event(event)) },
@@ -754,6 +772,23 @@ class ApiClient internal constructor(
     private sealed class StreamSignal {
         class Event(val event: ChatStreamEvent) : StreamSignal()
         class Failed(val error: Throwable) : StreamSignal()
+    }
+
+    internal suspend fun setReaction(messageId: Long, emoji: String?) {
+        if (messageId <= 0 || emoji != null && emoji !in MessageReactions.allowed) throw MeerBotError.InvalidResponse
+        val epoch = currentGeneration()
+        val body = JSONObject().put("emoji", emoji ?: JSONObject.NULL)
+        val result = executeAuthorizedJson { token ->
+            if (epoch != currentGeneration()) throw MeerBotError.Cancelled
+            newRequest("/api/v1/mobile/messages/$messageId/reaction")
+                .put(body.toString().toRequestBody(JSON))
+                .header("Authorization", "Bearer $token")
+                .build()
+        }
+        if (epoch != currentGeneration()) throw MeerBotError.Cancelled
+        if ((result.opt("messageId") as? Number)?.toString()?.toLongOrNull() != messageId || !result.has("reaction") ||
+            (if (emoji == null) !result.isNull("reaction") else result.opt("reaction") != emoji)
+        ) throw MeerBotError.InvalidResponse
     }
 
     internal data class ChatTap(val id: String, val messageId: Long? = null)
@@ -814,6 +849,7 @@ class ApiClient internal constructor(
         clientMessageId: String?,
         uploadIds: List<String>,
         tap: ChatTap?,
+        replyToMessageId: Long?,
         allowReauthorize: Boolean,
         allowUnavailableRetry: Boolean,
         collector: FlowCollector<ChatStreamEvent>,
@@ -824,6 +860,7 @@ class ApiClient internal constructor(
             if (tap.messageId == null) body.put("quickReplyId", tap.id)
             else body.put("button", JSONObject().put("messageId", tap.messageId).put("buttonId", tap.id))
         }
+        replyToMessageId?.let { body.put("replyToMessageId", it) }
         clientMessageId?.let { body.put("clientMessageId", it) }
         if (uploadIds.isNotEmpty()) body.put("uploadIds", JSONArray(uploadIds))
 
@@ -879,11 +916,11 @@ class ApiClient internal constructor(
             null -> Unit
             StreamRetry.Reauthorize -> {
                 invalidateToken()
-                runStream(text, clientMessageId, uploadIds, tap, allowReauthorize = false, allowUnavailableRetry, collector, startedIn)
+                runStream(text, clientMessageId, uploadIds, tap, replyToMessageId, allowReauthorize = false, allowUnavailableRetry, collector, startedIn)
             }
             is StreamRetry.Unavailable -> {
                 unavailableRetryDelay(retry.delayMs)
-                runStream(text, clientMessageId, uploadIds, tap, allowReauthorize, allowUnavailableRetry = false, collector, startedIn)
+                runStream(text, clientMessageId, uploadIds, tap, replyToMessageId, allowReauthorize, allowUnavailableRetry = false, collector, startedIn)
             }
         }
     }
