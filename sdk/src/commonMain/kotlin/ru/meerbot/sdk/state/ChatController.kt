@@ -204,7 +204,7 @@ class ChatController internal constructor(
         catchUpSuspended = false
         stop()
         pendingOutgoing.clear()
-        pendingTap = null
+        pendingTaps.clear()
         store.resetForIdentityChange()
         if (wasVisible) startSession(latestFirst)
     }
@@ -213,7 +213,7 @@ class ChatController internal constructor(
 
     val conversationIds: StateFlow<Long?> get() = client.conversationIds
     val quickReplies: StateFlow<List<QuickReply>> get() = client.quickReplies
-    private var pendingTap: Pair<String, ApiClient.ChatTap>? = null
+    private val pendingTaps = mutableMapOf<String, ApiClient.ChatTap>()
     private var reactionVersion = 0L
     private val reactionRequests = mutableSetOf<Pair<Int, Long>>()
     private val ratingRequests = mutableSetOf<Triple<Int, Long, String>>()
@@ -233,7 +233,7 @@ class ChatController internal constructor(
         if (store.sending || store.mode == ChatMode.Closed) return
         store.setRetryable(null)
         val row = store.appendUserMessage(text)
-        pendingTap = row.id to tap
+        pendingTaps[row.id] = tap
         run(text, row.id)
     }
 
@@ -364,11 +364,24 @@ class ChatController internal constructor(
         // Закрытый диалог не принимает сообщений: запрос вернулся бы ошибкой.
         if (store.sending || store.mode == ChatMode.Closed) return
         if (store.state.value.retryable == null) return
+        val failed = store.messages.lastOrNull { it.failed && it.role == "user" }
+        if (failed == null) store.setRetryable(null) else retryMessage(failed.id)
+    }
+
+    /** Для кнопки строки: локальный [ChatMessage.id] остаётся тем же и после подтверждения сервером. */
+    @MainThread
+    fun retryMessage(messageId: String): Boolean {
+        if (store.sending || store.mode == ChatMode.Closed) return false
+        val failed = store.messages.firstOrNull {
+            it.id == messageId && it.failed && it.role == "user"
+        } ?: return false
+        // Нельзя молча отправить только текст, если недоступны байты вложений.
+        if (failed.attachments.isNotEmpty() && pendingOutgoing[messageId].isNullOrEmpty()) return false
         store.setRetryable(null)
-        val failed = store.messages.lastOrNull { it.failed && it.role == "user" } ?: return
         store.setFailed(failed.id, false)
         store.markResent(failed.id)
         run(failed.content, failed.id)
+        return true
     }
 
     /**
@@ -610,7 +623,7 @@ class ChatController internal constructor(
                 // «Повторить», а текст и вложения не потеряются. Повтор грузит заново; тот же
                 // `clientMessageId` не даст серверу дубля.
                 val uploadIds = outgoing.map { client.uploadAttachment(it.bytes, it.fileName, it.mime).uploadId }
-                val tap = pendingTap?.takeIf { it.first == userMessageId }?.second
+                val tap = pendingTaps[userMessageId]
                 client.sendMessage(text, clientMessageId, uploadIds, tap, replyToMessageId).collect {
                     handle(it, userMessageId, placeholderId, outcome)
                 }
@@ -627,7 +640,10 @@ class ChatController internal constructor(
                 // безопасен, повтор с тем же id ответ догенерирует.
                 if (!outcome.answered) offerRetryIfUnanswered(userMessageId, text, outcome.error)
                 // Ответ есть — повтор больше не нужен, байты вложений можно отпустить.
-                if (outcome.answered || store.isSettled(userMessageId)) pendingOutgoing.remove(userMessageId)
+                if (outcome.answered || store.isSettled(userMessageId)) {
+                    pendingOutgoing.remove(userMessageId)
+                    pendingTaps.remove(userMessageId)
+                }
             } catch (e: CancellationException) {
                 // Отмена приходит от stop() (экран закрыт, приложение ушло в фон), от новой
                 // отправки или от смены пользователя. Общий флаг отправки не трогаем — им уже

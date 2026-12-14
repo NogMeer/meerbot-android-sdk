@@ -418,6 +418,58 @@ class ChatControllerTest {
     }
 
     @Test
+    fun `повтор первой из двух ошибок сохраняет её цитату файл и ключ даже после нового сбоя`() {
+        val controller = started(messages = row(7) + "," + row(8))
+        server.takeRequest()
+        server.takeRequest()
+
+        fun attempt(source: Long, retryId: String? = null, succeed: Boolean = false): String {
+            val file = OutgoingAttachment("file-$source".toByteArray(), "$source.png", "image/png")
+            server.enqueue(MockResponse().setBody(
+                """{"uploadId":"up_$source","status":"ready","kind":"image","mime":"image/png","fileName":"$source.png","size":6}"""
+            ))
+            if (succeed) {
+                server.enqueue(sse("data: {\"choices\":[{\"delta\":{\"content\":\"готово\"}}]}\n\ndata: [DONE]\n\n"))
+                server.enqueue(history())
+            } else {
+                server.enqueue(ScriptedDispatcher.error(502, "bad_gateway"))
+            }
+            main.run {
+                if (retryId == null) {
+                    assertTrue(controller.sendReply("ответ", listOf(file), source))
+                } else {
+                    assertTrue(controller.retryMessage(retryId))
+                    assertEquals(false, controller.retryMessage(retryId))
+                }
+            }
+            await(controller) { state ->
+                !state.sending && if (succeed) state.messages.any { it.content == "готово" } else state.retryable != null
+            }
+            val upload = server.takeRequest()
+            assertEquals("/api/v1/mobile/upload", upload.path)
+            assertTrue(upload.body.readUtf8().contains("file-$source"))
+            val request = server.takeRequest()
+            assertEquals("/api/v1/mobile/chat/stream", request.path)
+            val body = JSONObject(request.body.readUtf8())
+            assertEquals(source, body.getLong("replyToMessageId"))
+            assertEquals("up_$source", body.getJSONArray("uploadIds").getString(0))
+            return body.getString("clientMessageId")
+        }
+
+        val first = attempt(7)
+        val second = attempt(8)
+        assertTrue(first != second)
+        assertEquals(false, main.run { controller.retryMessage("несуществующая строка") })
+        assertEquals(first, attempt(7, first))
+        assertEquals(first, attempt(7, first, succeed = true))
+        val messages = controller.state.value.messages.filter { it.role == "user" }
+        assertEquals(2, messages.size)
+        assertEquals(second, messages.single { it.failed }.id)
+        assertEquals(8L, messages.single { it.failed }.replyTo?.id)
+        assertEquals(false, main.run { controller.retryMessage(first) })
+    }
+
+    @Test
     fun `сбой загрузки вложения не теряет сообщение и разрешает повтор`() {
         val controller = started()
         server.enqueue(MockResponse().setResponseCode(415).setBody("""{"error":{"code":"mime_not_allowed","message":"no"}}"""))

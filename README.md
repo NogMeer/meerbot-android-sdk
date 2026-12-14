@@ -4,7 +4,7 @@
 и для desktop (Windows, Compose Multiplatform), потоковые ответы (SSE), подключение менеджера,
 вложения, догон истории после обрыва связи.
 
-**Статус:** `0.9.0` — Kotlin Multiplatform: таргеты `android` и `desktop` (JVM, Windows).
+**Статус:** `0.9.1` — Kotlin Multiplatform: таргеты `android` и `desktop` (JVM, Windows).
 Работает на собственном канале платформы (`mobile_app`): один ключ, свои эндпоинты, свой
 диалог на устройство; выход и смена пользователя отвязывают устройство. Не сделано: Play
 Integrity, cert pinning. См. [Границы](#границы-текущей-версии).
@@ -55,17 +55,17 @@ Integrity, cert pinning. См. [Границы](#границы-текущей-�
 ```kotlin
 // Android-приложение
 dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-android:0.9.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-android:0.9.1")
 }
 
 // Desktop (Compose Multiplatform, jvm)
 dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-desktop:0.9.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-desktop:0.9.1")
 }
 
 // KMP-проект с обоими таргетами — корневой модуль в commonMain, вариант выберет Gradle
 commonMain.dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk:0.9.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk:0.9.1")
 }
 ```
 
@@ -231,7 +231,8 @@ val state by controller.state.collectAsState()   // messages / mode / sending / 
 controller.setDraft("…")                         // черновик — в state.draft: смена пользователя стирает его с лентой
 controller.start()
 controller.send("текст")
-controller.retry()
+controller.retry()                               // общий повтор последней ошибки
+// На кнопке конкретной строки вызывайте controller.retryMessage(message.id) с локальным id.
 controller.refresh()
 controller.conversationId                        // непрозрачен, только в паре с каналом
 ```
@@ -429,8 +430,8 @@ demo/                               демо-приложение Android (ан�
 JitPack.
 
 ```bash
-scripts/release-android-sdk-mirror.sh 0.9.0 --dry-run   # ручной аналог публикации, только проверки
-scripts/release-android-sdk.sh 0.9.0                    # собрать артефакт локально в sdk/build/repo
+scripts/release-android-sdk-mirror.sh 0.9.1 --dry-run   # ручной аналог публикации, только проверки
+scripts/release-android-sdk.sh 0.9.1                    # собрать артефакт локально в sdk/build/repo
 ```
 
 > ⚠️ `scripts/release-android-sdk.sh` до 0.5.0 публиковал единственную публикацию
