@@ -317,6 +317,75 @@ class ChatControllerTest {
         assertNull(ChatStreamEvent.from(SseEvent("reaction", """{"messageId":9,"reaction":"unknown"}""")))
     }
 
+    private val joinedRouting = """{"id":7,"role":"system","authorKind":"system","content":"Менеджер подключен","routingEvent":"manager_joined","createdAt":"2026-01-01T00:00:00.500+07:00"}"""
+    private val resumedRouting = """{"id":8,"role":"system","authorKind":"system","content":"Чат передан ИИ","routingEvent":"ai_resumed","createdAt":"2026-01-01T00:01:00+07:00"}"""
+
+    @Test
+    fun `история не превращает отметки смены собеседника в рассылки с реакциями или цитатами`() {
+        val dirty = JSONObject(joinedRouting).put("reaction", "🙏").put("managerReaction", "👍")
+            .put("replyTo", JSONObject().put("id", 2).put("text", "Заявка").put("authorKind", "user"))
+        val controller = started(messages = "$dirty,$resumedRouting")
+        val rows = controller.state.value.messages
+        assertEquals(listOf(RoutingEvent.ManagerJoined, RoutingEvent.AiResumed), rows.map { it.routingEvent })
+        assertEquals(Instant.parse("2025-12-31T17:00:00.500Z").toEpochMilli(), rows.first().timestamp)
+        rows.forEach {
+            assertTrue(!it.isBroadcast && !it.supportsInteractions)
+            assertNull(it.quote())
+            assertNull(it.replyTo)
+            assertNull(it.reaction)
+            assertNull(it.managerReaction)
+        }
+        assertEquals(false, main.run { controller.sendReply("Ответ", emptyList(), 7) })
+        assertTrue(main.runSuspending { runCatching { controller.setReaction(7, "👍") }.exceptionOrNull() } is MeerBotError.Cancelled)
+        assertEquals(2, server.requestCount)
+        assertNull(ChatStreamEvent.from(SseEvent("routing_event", joinedRouting.replace("manager_joined", "pending_escalation"))))
+        assertNull(ChatStreamEvent.from(SseEvent("routing_event", joinedRouting.replace("system", "user"))))
+    }
+
+    @Test
+    fun `повтор SSE и догон истории не дублируют отметки и не пропускают строки перед ними`() {
+        val controller = started(messages = row(5))
+        server.takeRequest()
+        server.takeRequest()
+        val joined = "event: routing_event\ndata: $joinedRouting\n\n"
+        val resumed = "event: routing_event\ndata: $resumedRouting\n\n"
+        server.enqueue(sse(metaFrame + joined + joined + resumed + joined + "data: [DONE]\n\n"))
+        server.enqueue(history(messages = "${row(6)},$joinedRouting,$resumedRouting"))
+        main.run { controller.send("Запрос") }
+        await(controller) { it.lastServerMessageId == 8L }
+        assertEquals("POST", server.takeRequest().method)
+        val cursor = checkNotNull(server.takeRequest().requestUrl)
+        assertEquals("5", cursor.queryParameter("since"))
+        assertEquals("5", cursor.queryParameter("reactionIds"))
+        assertEquals(listOf(5L, 6L, 7L, 8L), controller.store.messages.mapNotNull { it.serverId })
+        assertEquals(ChatMode.Ai, controller.store.mode)
+    }
+
+    @Test
+    fun `поздняя история не отменяет подключение менеджера из более свежего потока`() {
+        val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
+        val controller = controller()
+        main.run { controller.start() }
+        await(controller) { it.ready }
+        main.run { controller.stop() }
+        awaitControllerIdle()
+        dispatcher.clearArrivals()
+        val gate = dispatcher.gateNextHistory(history(mode = "ai"))
+        main.run { controller.refresh() }
+        try {
+            dispatcher.awaitHistory()
+            dispatcher.streamFallback = { sse(metaFrame + "event: routing_event\ndata: $joinedRouting\n\ndata: [DONE]\n\n") }
+            dispatcher.historyFallback = { history(mode = "human", messages = joinedRouting) }
+            main.run { controller.send("Вопрос") }
+            await(controller) { it.mode == ChatMode.Human && it.lastServerMessageId == 7L }
+        } finally {
+            gate.countDown()
+        }
+        awaitControllerIdle()
+        assertEquals(ChatMode.Human, controller.store.mode)
+        assertEquals(1, controller.store.messages.count { it.serverId == 7L })
+    }
+
     private fun row(id: Long, content: String = "m$id") =
         """{"id":$id,"role":"assistant","content":"$content","authorKind":"ai","createdAt":"2026-08-14T10:00:00.000Z"}"""
 
