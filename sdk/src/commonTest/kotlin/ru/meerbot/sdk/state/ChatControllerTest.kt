@@ -25,6 +25,8 @@ import org.junit.Before
 import org.junit.Test
 import ru.meerbot.sdk.resources.*
 import ru.meerbot.sdk.network.ApiClient
+import ru.meerbot.sdk.network.ChatStreamEvent
+import ru.meerbot.sdk.network.SseEvent
 import ru.meerbot.sdk.network.MeerBotError
 import ru.meerbot.sdk.network.MeerBotConfiguration
 import ru.meerbot.sdk.testing.ScriptedDispatcher
@@ -223,6 +225,96 @@ class ChatControllerTest {
         assertEquals("🙏", current())
         assertNull(put(null, confirmation(7, null)))
         assertNull(current())
+    }
+
+    @Test
+    fun `ответ обеим сторонам возможен только после доставки`() {
+        val mine = ChatMessage(role = "user", serverId = 3, content = "Файл")
+        val manager = ChatMessage(role = "assistant", author = "manager", serverId = 5, content = "Получен")
+        assertEquals(MessageQuote(3, "user", "Файл"), mine.quote())
+        assertEquals(MessageQuote(5, "manager", "Получен"), manager.quote())
+        assertNull(mine.copy(serverId = null).quote())
+        assertNull(mine.copy(failed = true).quote())
+        assertNull(manager.copy(streaming = true).quote())
+    }
+
+    @Test
+    fun `пустая страница обновляет реакции старых сообщений и обходит всю ленту`() {
+        val controller = started(messages = (1L..80L).joinToString(",") { row(it) })
+        server.takeRequest()
+        server.takeRequest()
+        val requested = mutableSetOf<Long>()
+        repeat(3) {
+            server.enqueue(MockResponse().setBody(
+                """{"messages":[],"hasMore":false,"mode":"ai","reactions":[{"messageId":1,"reaction":"🙏","managerReaction":"👍"}]}""",
+            ))
+            assertNull(main.runSuspending { controller.refreshNow(silent = true) })
+            val url = checkNotNull(server.takeRequest().requestUrl)
+            assertEquals("80", url.queryParameter("since"))
+            val ids = checkNotNull(url.queryParameter("reactionIds")).split(',').map(String::toLong)
+            assertTrue(ids.size <= 50)
+            assertEquals(ids.size, ids.toSet().size)
+            assertTrue(80L in ids)
+            requested.addAll(ids)
+            if (1L !in requested) assertNull(controller.state.value.messages.first().managerReaction)
+        }
+        assertEquals((1L..80L).toSet(), requested)
+        val first = controller.state.value.messages.first()
+        assertEquals("🙏", first.reaction)
+        assertEquals("👍", first.managerReaction)
+        assertEquals(80, controller.state.value.messages.size)
+    }
+
+    @Test
+    fun `снимок до PUT обновляет только реакцию менеджера и не откатывает выбор клиента`() {
+        val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
+        dispatcher.historyFallback = { history(messages = row(7L)) }
+        val controller = controller()
+        main.run { controller.start() }
+        await(controller) { it.ready }
+        main.run { controller.stop() }
+        awaitControllerIdle()
+        dispatcher.clearArrivals()
+        val gate = dispatcher.gateNextHistory(MockResponse().setBody(
+            """{"messages":[],"hasMore":false,"mode":"ai","reactions":[{"messageId":7,"reaction":"😂","managerReaction":"👍"}]}""",
+        ))
+        main.run { controller.refresh() }
+        try {
+            dispatcher.awaitHistory()
+            dispatcher.historyFallback = { MockResponse().setBody("""{"messageId":7,"reaction":"❤️"}""") }
+            main.runSuspending { controller.setReaction(7, "❤️") }
+            assertEquals("PUT", dispatcher.awaitHistory().method)
+        } finally {
+            gate.countDown()
+        }
+        awaitControllerIdle()
+        val updated = controller.state.value.messages.single()
+        assertEquals("❤️", updated.reaction)
+        assertEquals("👍", updated.managerReaction)
+    }
+
+    @Test
+    fun `события менеджера сохраняют цитату и снимают только указанную реакцию`() {
+        val answer = ChatStreamEvent.from(SseEvent("manager_message",
+            """{"messageId":9,"text":"Ответ","replyTo":{"id":8,"authorKind":"user","text":"Вопрос"},"reaction":"🙏","managerReaction":"👍"}""",
+        ))
+        check(answer is ChatStreamEvent.Manager)
+        val message = answer.message
+        assertEquals(MessageQuote(8, "user", "Вопрос"), message.replyTo)
+        assertEquals("🙏", message.reaction)
+        assertEquals("👍", message.managerReaction)
+        val store = ChatStore()
+        store.replaceAll(listOf(ChatMessage(
+            role = "assistant", serverId = 9, content = "Ответ",
+            reaction = message.reaction, managerReaction = message.managerReaction,
+        )))
+        val removeManager = ChatStreamEvent.from(SseEvent("reaction", """{"messageId":9,"managerReaction":null}"""))
+        check(removeManager is ChatStreamEvent.Reaction)
+        store.recordReactions(removeManager)
+        assertNull(store.messages.single().managerReaction)
+        assertEquals("🙏", store.messages.single().reaction)
+        assertNull(ChatStreamEvent.from(SseEvent("reaction", """{"messageId":true,"reaction":"👍"}""")))
+        assertNull(ChatStreamEvent.from(SseEvent("reaction", """{"messageId":9,"reaction":"unknown"}""")))
     }
 
     private fun row(id: Long, content: String = "m$id") =
