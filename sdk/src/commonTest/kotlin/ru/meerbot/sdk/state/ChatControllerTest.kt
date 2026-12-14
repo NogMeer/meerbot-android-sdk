@@ -425,14 +425,18 @@ class ChatControllerTest {
 
         fun attempt(source: Long, retryId: String? = null, succeed: Boolean = false): String {
             val file = OutgoingAttachment("file-$source".toByteArray(), "$source.png", "image/png")
+            val uploadId = java.util.UUID.nameUUIDFromBytes("$source:$retryId:$succeed".toByteArray()).toString()
             server.enqueue(MockResponse().setBody(
-                """{"uploadId":"up_$source","status":"ready","kind":"image","mime":"image/png","fileName":"$source.png","size":6}"""
+                """{"uploadId":"$uploadId","status":"ready","kind":"image","mime":"image/png","fileName":"$source.png","size":6}"""
             ))
             if (succeed) {
                 server.enqueue(sse("data: {\"choices\":[{\"delta\":{\"content\":\"готово\"}}]}\n\ndata: [DONE]\n\n"))
                 server.enqueue(history())
-            } else {
+            } else if (retryId == null) {
                 server.enqueue(ScriptedDispatcher.error(502, "bad_gateway"))
+            } else {
+                // Истёкшая загрузка не теряет байты: новый повтор получает другой uploadId.
+                server.enqueue(ScriptedDispatcher.error(400, "attachment_not_found"))
             }
             main.run {
                 if (retryId == null) {
@@ -452,7 +456,7 @@ class ChatControllerTest {
             assertEquals("/api/v1/mobile/chat/stream", request.path)
             val body = JSONObject(request.body.readUtf8())
             assertEquals(source, body.getLong("replyToMessageId"))
-            assertEquals("up_$source", body.getJSONArray("uploadIds").getString(0))
+            assertEquals(uploadId, body.getJSONArray("uploadIds").getString(0))
             return body.getString("clientMessageId")
         }
 
