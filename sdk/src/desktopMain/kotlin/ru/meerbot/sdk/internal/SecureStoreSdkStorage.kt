@@ -152,6 +152,7 @@ internal class SecureStoreSdkStorage(
             KEY_PENDING_LOGOUT,
             KEY_IDENTITY_SEQ,
             KEY_IDENTITY_SUBJECT,
+            SdkStorage.KEY_RECEIPTS,
             SdkStorage.KEY_LAST_READ_ID,
             SdkStorage.KEY_LAST_SEEN_ID,
             SdkStorage.KEY_HAS_CONVERSATION,

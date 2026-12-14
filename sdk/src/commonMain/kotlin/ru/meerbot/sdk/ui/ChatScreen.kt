@@ -326,6 +326,7 @@ fun ChatScreen(
                         ),
                 )
             } else {
+                if (didInitialScroll) VisibleChatReceipts(controller, listState)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier

@@ -181,6 +181,7 @@ internal object MeerBotCore {
         // его поток и догон принадлежат заменённой сессии.
         client?.retire()
         controller?.stop()
+        controller?.retireReceipts()
         storage = store
         val uuid = getOrCreate(store, SdkStorage.KEY_VISITOR_UUID) { UUID.randomUUID().toString() }
         // Идентификатор установки уходит в `deviceToken` рукопожатия и определяет, чей это
@@ -201,7 +202,7 @@ internal object MeerBotCore {
         // первая же влитая страница (отметки прочитанного — в хранилище).
         unreadFlow.value = 0
         val tracker = ReadTracker(StorageReadMarkers(store), unreadFlow, incomingFlow)
-        val chat = ChatController(apiClient, scope, tracker)
+        val chat = ChatController(apiClient, scope, tracker, store)
         val coordinator = IdentityCoordinator(
             client = apiClient,
             installationId = installation,
@@ -434,6 +435,7 @@ internal object MeerBotCore {
         // Ответ, пришедший сброшенному клиенту, не должен трогать флаг выхода следующей настройки.
         client?.retire()
         controller?.stop()
+        controller?.retireReceipts()
         controller?.store?.resetForLogout()
         unreadFlow.value = 0
         client = null

@@ -40,12 +40,35 @@ class ChatController internal constructor(
     private val scope: CoroutineScope,
     /** Прочитанное и события новых входящих; у `MeerBot` — с отметками в хранилище установки. */
     internal val readTracker: ReadTracker,
+    storage: ru.meerbot.sdk.internal.SdkStorage? = null,
 ) {
 
     /** Контроллер для своего UI хоста: отметки прочитанного живут в памяти процесса. */
     constructor(client: ApiClient, scope: CoroutineScope) : this(client, scope, ReadTracker(InMemoryReadMarkers()))
 
     val store = ChatStore()
+    private val receipts = ReceiptTracker(client, scope, storage, readTracker) { ++syncVersion }
+    val readState: StateFlow<ChatReceipts?> get() = receipts.state
+
+    @MainThread
+    fun markVisibleRead(conversationId: Long, ids: Set<Long>) {
+        if (!isScreenVisible) return
+        receipts.enqueue(conversationId, store.messages.mapNotNull { row ->
+            row.serverId?.takeIf { it in ids && row.supportsInteractions && row.role == "assistant" }
+        }.toSet())
+    }
+
+    internal fun retireReceipts() = receipts.reset(clear = false)
+
+    /** Для хоста с проверенной identity: получить счётчик и при первом запуске без локальной ленты. */
+    @MainThread
+    fun refreshReceipts() {
+        if (store.state.value.ready) refresh()
+        else if (startJob?.isActive != true) {
+            latestFirst = true
+            startJob = launchSession(silent = true)
+        }
+    }
     val state: StateFlow<ChatState> get() = store.state
 
     private var streamJob: Job? = null
@@ -132,6 +155,12 @@ class ChatController internal constructor(
     @MainThread
     fun startLatest() = startSession(latest = true)
 
+    /** Дождаться именно стартовой страницы, даже когда в памяти осталась готовая предыдущая. */
+    @MainThread
+    suspend fun awaitOpeningHistory() {
+        startJob?.join()
+    }
+
     private fun startSession(latest: Boolean) {
         latestFirst = latest
         val opening = !screenVisible
@@ -201,6 +230,7 @@ class ChatController internal constructor(
         val wasVisible = screenVisible
         identityEpoch.incrementAndGet()
         // Отметки прочитанного и «есть переписка» принадлежали прежнему человеку.
+        receipts.reset(clear = true)
         readTracker.reset()
         resetReactionSync()
         catchUpSuspended = false
@@ -866,6 +896,7 @@ class ChatController internal constructor(
         val revision = client.deviceRevision
         if (revision == knownDeviceRevision) return false
         knownDeviceRevision = revision
+        receipts.reset(clear = false)
         resetReactionSync()
         store.resetForDeviceChange()
         return true
@@ -1104,16 +1135,19 @@ class ChatController internal constructor(
         val hasMore: Boolean,
     )
 
-    private fun historyBatch(page: HistoryPage, requestVersion: Long) = HistoryBatch(
-        requestVersion = requestVersion,
-        hasMore = page.hasMore,
-        items = mapHistory(page.messages),
-        changes = page.messages.mapNotNull { it.interaction } + page.reactions,
-        clientIds = page.messages.mapNotNull { item ->
-            item.clientMessageId?.let { item.id to it }
-        }.toMap(),
-        clientIdsSupported = page.clientMessageIdsSupported,
-    )
+    private fun historyBatch(page: HistoryPage, requestVersion: Long): HistoryBatch {
+        receipts.history(page, requestVersion)
+        return HistoryBatch(
+            requestVersion = requestVersion,
+            hasMore = page.hasMore,
+            items = mapHistory(page.messages),
+            changes = page.messages.mapNotNull { it.interaction } + page.reactions,
+            clientIds = page.messages.mapNotNull { item ->
+                item.clientMessageId?.let { item.id to it }
+            }.toMap(),
+            clientIdsSupported = page.clientMessageIdsSupported,
+        )
+    }
 
     private fun mergeHistory(batch: HistoryBatch): Int {
         // Признак поддержки — по наличию ключа у строк пользователя, даже пустого: только он

@@ -65,6 +65,7 @@ data class HistoryPage(
      * В теле класса — вне конструктора и `equals` публичного data-класса.
      */
     internal var clientMessageIdsSupported: Boolean = false
+    internal var receipts: ApiClient.ReceiptSummary? = null
     internal var reactions: List<ChatStreamEvent.Reaction> = emptyList()
 }
 
@@ -80,6 +81,10 @@ data class HistoryMessage(
     val authorName: String?,
     val createdAtMs: Long,
 ) {
+    var isUnread: Boolean? = null
+        internal set
+    var visitorFirstReadAt: String? = null
+        internal set
     /**
      * `clientMessageId` строки пользователя (в нижнем регистре), с которым её отправило
      * устройство; `null` — строка ассистента, строка старого клиента или старый сервер. По нему
@@ -611,6 +616,7 @@ class ApiClient internal constructor(
         val initialConversation = conversationId
         val url = (config.baseUrl.trimEnd('/') + "/api/v1/mobile/messages").toHttpUrl()
             .newBuilder()
+            .addQueryParameter("receipts", "1")
             .addQueryParameter("limit", limit.toString())
             .apply { if (since != null) addQueryParameter("since", since.toString()) }
             .apply { if (before != null) addQueryParameter("before", before.toString()) }
@@ -653,6 +659,8 @@ class ApiClient internal constructor(
                     clientIdsSupported = true
                     clientMessageId = item.optStringOrNull("clientMessageId")?.lowercase()
                 }
+                isUnread = item.opt("isUnread") as? Boolean
+                visitorFirstReadAt = item.optStringOrNull("visitorFirstReadAt")
                 replyTo = item.readQuote()
                 interaction = item.readReactions(id)
                 attachments = parseAttachments(item.optJSONArray("attachments"))
@@ -678,6 +686,7 @@ class ApiClient internal constructor(
             hasMore = json.optBoolean("hasMore", false),
             mode = ChatMode.from(json.optStringOrNull("mode")),
         ).apply {
+            receipts = if (json.has("unreadCount")) json.readSummary() else null
             clientMessageIdsSupported = clientIdsSupported
             val changes = json.optJSONArray("reactions")
             if (changes != null) {
@@ -686,6 +695,40 @@ class ApiClient internal constructor(
                 }
             }
         }
+    }
+
+    internal data class ReceiptSummary(val thread: Long?, val count: Int, val first: Long?, val last: Long?)
+
+    private fun JSONObject.readSummary(): ReceiptSummary {
+        val thread = optLongOrNull("conversationId")?.takeIf { it > 0 }
+        val count = optInt("unreadCount", -1)
+        val first = optLongOrNull("firstUnreadMessageId")
+        val last = optLongOrNull("lastUnreadMessageId")
+        if (count < 0 || count > 0 && (thread == null || first == null || last == null || first <= 0 || last < first)) {
+            throw MeerBotError.InvalidResponse
+        }
+        return ReceiptSummary(thread, count, first, last)
+    }
+
+    internal suspend fun markRead(thread: Long, ids: List<Long>): ReceiptSummary {
+        require(ids.size in 1..50 && ids.distinct().size == ids.size && ids.all { it in 1..Int.MAX_VALUE.toLong() })
+        val epoch = currentGeneration()
+        val body = JSONObject().put("conversationId", thread).put("messageIds", JSONArray(ids))
+        val response = executeAuthorizedJson { token ->
+            if (epoch != currentGeneration() || conversationId != thread) throw MeerBotError.Cancelled
+            newRequest("/api/v1/mobile/messages/read")
+                .post(body.toString().toRequestBody(JSON))
+                .header("Authorization", "Bearer $token")
+                .build()
+        }
+        val summary = response.readSummary()
+        val receipts = response.optJSONArray("receipts") ?: throw MeerBotError.InvalidResponse
+        val confirmed = (0 until receipts.length()).mapNotNull { index ->
+            receipts.optJSONObject(index)?.takeIf { !it.optStringOrNull("firstReadAt").isNullOrBlank() }
+                ?.optLongOrNull("messageId")
+        }
+        if (summary.thread != thread || !confirmed.containsAll(ids)) throw MeerBotError.InvalidResponse
+        return summary
     }
 
     // ─── Вложения ─────────────────────────────────────────────────────────────────────────

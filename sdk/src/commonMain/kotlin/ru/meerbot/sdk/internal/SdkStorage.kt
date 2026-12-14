@@ -32,6 +32,7 @@ internal interface SdkStorage {
         const val KEY_VISITOR_UUID = "visitor_uuid"
         const val KEY_INSTALLATION_ID = "installation_id"
         /** Отметки прочитанного (см. `StorageReadMarkers`); на desktop — `meerbot_last_read_id` и т.д. */
+        const val KEY_RECEIPTS = "pending_receipts"
         const val KEY_LAST_READ_ID = "last_read_id"
         const val KEY_LAST_SEEN_ID = "last_seen_id"
         const val KEY_HAS_CONVERSATION = "has_conversation"

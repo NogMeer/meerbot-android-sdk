@@ -61,6 +61,12 @@ internal class ReadTracker(
 ) {
     private val lock = Any()
 
+    private var authoritative: Int? = null
+    fun serverCount(count: Int?) = synchronized(lock) {
+        authoritative = count
+        unread.value = count ?: 0
+    }
+
     val unreadCount: StateFlow<Int> = unread.asStateFlow()
     val incomingMessages: SharedFlow<MeerBotIncoming> = incoming.asSharedFlow()
 
@@ -102,7 +108,7 @@ internal class ReadTracker(
                 read == null -> {
                     // Отметки нет: пока сервер ленты не дал, отсчитывать не от чего.
                     if (!hasServerRows) {
-                        unread.value = 0
+                        if (authoritative == null) unread.value = 0
                         return
                     }
                     // Первая серверная лента — точка отсчёта: то, что уже было, новостью не
@@ -132,7 +138,7 @@ internal class ReadTracker(
                 }
             }
             val readFloor = read
-            unread.value = incomingRows.count { it.serverId!! > readFloor }
+            unread.value = authoritative ?: incomingRows.count { it.serverId!! > readFloor }
         }
         fresh.forEach { incoming.tryEmit(it.toIncoming()) }
     }
