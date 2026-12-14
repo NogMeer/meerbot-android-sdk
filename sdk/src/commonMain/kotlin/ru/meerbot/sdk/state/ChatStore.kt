@@ -327,13 +327,14 @@ class ChatStore {
     }
 
     /** Вставка SSE не двигает курсор истории, иначе можно пропустить соседние строки при обрыве. */
-    internal fun appendRoutingEvent(message: ChatMessage) {
-        val serverId = message.serverId ?: return
-        val routing = message.routingEvent ?: return
+    internal fun appendRoutingEvent(message: ChatMessage): Boolean {
+        val serverId = message.serverId ?: return false
+        val routing = message.routingEvent ?: return false
+        var newest = false
         _state.update { current ->
+            newest = serverId > current.lastServerMessageId && current.messages.none { (it.serverId ?: 0L) >= serverId }
             if (current.messages.any { it.serverId == serverId }) return@update current
             val index = insertionIndex(current.messages, message)
-            val newest = serverId > current.lastServerMessageId && current.messages.none { (it.serverId ?: 0L) > serverId }
             val mode = when {
                 !newest -> current.mode
                 routing == RoutingEvent.ManagerJoined -> ChatMode.Human
@@ -345,6 +346,7 @@ class ChatStore {
                 operatorTyping = if (newest) null else current.operatorTyping,
             )
         }
+        return newest
     }
 
     fun appendOperatorMessage(
