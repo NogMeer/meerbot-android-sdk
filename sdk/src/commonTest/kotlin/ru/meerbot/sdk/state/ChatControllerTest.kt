@@ -31,6 +31,7 @@ import ru.meerbot.sdk.network.MeerBotError
 import ru.meerbot.sdk.network.MeerBotConfiguration
 import ru.meerbot.sdk.testing.ScriptedDispatcher
 import ru.meerbot.sdk.testing.TestMainThread
+import ru.meerbot.sdk.ui.halfVisible
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -386,6 +387,132 @@ class ChatControllerTest {
         assertEquals(1, controller.store.messages.count { it.serverId == 7L })
     }
 
+    private fun receiptPage() = MockResponse().setBody(
+        """{"conversationId":31,"unreadCount":6,"firstUnreadMessageId":1,"lastUnreadMessageId":9,
+            "messages":[{"id":7,"role":"user","content":"Вопрос","isUnread":true},
+            {"id":8,"role":"assistant","content":"Прочитано","isUnread":false,"visitorFirstReadAt":"2026-01-01T00:00:00Z"},
+            {"id":9,"role":"assistant","authorKind":"manager","content":"Ответ","isUnread":true}],
+            "mode":"human","hasMore":true}""",
+    )
+
+    // GET с since=9 возвращает только новые строки. hasMore хвоста относится к страницам до него.
+    private fun receiptDelta() = MockResponse().setBody(
+        """{"conversationId":31,"unreadCount":6,"firstUnreadMessageId":1,
+           "lastUnreadMessageId":9,"messages":[],"mode":"human","hasMore":false}""",
+    )
+
+    private fun receiptResult() = MockResponse().setBody(
+        """{"conversationId":31,"unreadCount":5,"firstUnreadMessageId":1,"lastUnreadMessageId":6,
+            "receipts":[{"messageId":9,"firstReadAt":"2026-01-01T00:01:00Z"}]}""",
+    )
+
+    @Test
+    fun `видимость проверяется относительно меньшей из высот сообщения и окна`() {
+        assertTrue(halfVisible(30, 100, 80, 580))
+        assertTrue(!halfVisible(29, 100, 80, 580))
+        assertTrue(halfVisible(530, 100, 80, 580))
+        assertTrue(!halfVisible(531, 100, 80, 580))
+        assertTrue(halfVisible(330, 900, 80, 580))
+        assertTrue(!halfVisible(331, 900, 80, 580))
+        assertTrue(!halfVisible(100, 0, 80, 580))
+        assertTrue(!halfVisible(100, 100, 80, 80))
+    }
+
+    @Test
+    fun `получение счётчика и открытие экрана не подтверждают чтение`() {
+        server.enqueue(register())
+        server.enqueue(receiptPage())
+        val controller = controller()
+        main.runSuspending {
+            controller.refreshReceipts()
+            controller.awaitOpeningHistory()
+            controller.markVisibleRead(31, setOf(9))
+        }
+        val loaded = checkNotNull(controller.readState.value)
+        assertEquals(6, loaded.unreadCount)
+        assertEquals(6, controller.readTracker.unreadCount.value)
+        assertEquals(setOf(9L), loaded.unreadIds)
+        assertEquals(setOf(8L), loaded.readIds)
+        assertEquals(2, server.requestCount)
+        server.enqueue(receiptPage())
+        main.runSuspending {
+            controller.startLatest()
+            controller.awaitOpeningHistory()
+            controller.markVisibleRead(32, setOf(9))
+            controller.markVisibleRead(31, setOf(7, 8, 100))
+            controller.onEnterBackground()
+            controller.markVisibleRead(31, setOf(9))
+        }
+        main.run { controller.stop() }
+        awaitControllerIdle()
+        assertEquals(3, server.requestCount)
+        assertEquals(6, controller.readTracker.unreadCount.value)
+        assertEquals(loaded, controller.readState.value)
+    }
+
+    @Test
+    fun `повторный показ и поздняя история не отзывают подтверждение прочтения`() {
+        val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
+        dispatcher.historyFallback = { receiptPage() }
+        val controller = controller()
+        main.runSuspending { controller.startLatest(); controller.awaitOpeningHistory() }
+        dispatcher.clearArrivals()
+        val gate = dispatcher.gateNextHistory(receiptDelta())
+        main.run { controller.refresh() }
+        try {
+            assertEquals("GET", dispatcher.awaitHistory().method)
+            dispatcher.historyFallback = { receiptResult() }
+            main.run {
+                controller.markVisibleRead(31, setOf(7, 8, 9))
+                controller.markVisibleRead(31, setOf(9))
+            }
+            val post = dispatcher.awaitHistory()
+            assertEquals("POST", post.method)
+            assertEquals("/api/v1/mobile/messages/read", post.path)
+            val json = JSONObject(post.body.readUtf8())
+            assertEquals(31L, json.getLong("conversationId"))
+            assertEquals("[9]", json.getJSONArray("messageIds").toString())
+            runBlocking { withTimeout(5000) { controller.readState.first { it?.unreadCount == 5 } } }
+            main.run { controller.markVisibleRead(31, setOf(9)) }
+        } finally {
+            gate.countDown()
+        }
+        main.run { controller.stop() }
+        awaitControllerIdle()
+        assertEquals(0, dispatcher.historyArrivalCount())
+        val updated = checkNotNull(controller.readState.value)
+        assertEquals(5, updated.unreadCount)
+        assertEquals(5, controller.readTracker.unreadCount.value)
+        assertTrue(updated.unreadIds.isEmpty())
+        assertEquals(setOf(8L, 9L), updated.readIds)
+    }
+
+    @Test
+    fun `сбой подтверждения сохраняет счётчик и очередь до следующего обновления`() {
+        server.enqueue(register())
+        server.enqueue(receiptPage())
+        server.enqueue(ScriptedDispatcher.error(503, "unavailable"))
+        val controller = controller()
+        main.runSuspending {
+            controller.startLatest()
+            controller.awaitOpeningHistory()
+            controller.markVisibleRead(31, setOf(9))
+            controller.stop()
+        }
+        awaitControllerIdle()
+        assertEquals(3, server.requestCount)
+        assertEquals(6, controller.readState.value?.unreadCount)
+        assertEquals(setOf(9L), controller.readState.value?.unconfirmedIds)
+        server.enqueue(receiptDelta())
+        server.enqueue(receiptResult())
+        main.run { controller.refreshReceipts() }
+        runBlocking { withTimeout(5000) { controller.readState.first { it?.unreadCount == 5 } } }
+        awaitControllerIdle()
+        assertEquals(5, server.requestCount)
+        assertEquals(5, controller.readState.value?.unreadCount)
+        assertEquals(setOf(8L, 9L), controller.readState.value?.readIds)
+    }
+
     private fun row(id: Long, content: String = "m$id") =
         """{"id":$id,"role":"assistant","content":"$content","authorKind":"ai","createdAt":"2026-08-14T10:00:00.000Z"}"""
 
@@ -397,11 +524,11 @@ class ChatControllerTest {
         main.run { controller.startLatest() }
         await(controller) { it.ready }
         assertEquals("/api/v1/mobile/register", server.takeRequest().path)
-        assertEquals("/api/v1/mobile/messages?limit=30", server.takeRequest().path)
+        assertEquals("/api/v1/mobile/messages?receipts=1&limit=30", server.takeRequest().path)
         server.enqueue(history(messages = (1L..30L).joinToString(",") { row(it) }))
         main.run { controller.loadOlder() }
         await(controller) { it.messages.size == 60 && !it.loadingOlder }
-        assertEquals("/api/v1/mobile/messages?limit=30&before=31", server.takeRequest().path)
+        assertEquals("/api/v1/mobile/messages?receipts=1&limit=30&before=31", server.takeRequest().path)
         main.run {
             controller.store.appendUserMessage("черновик")
             controller.stop()
