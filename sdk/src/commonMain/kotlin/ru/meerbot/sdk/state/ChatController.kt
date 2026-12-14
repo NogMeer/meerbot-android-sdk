@@ -233,6 +233,7 @@ class ChatController internal constructor(
     // старые по id, поэтому непрерывное поступление новых строк не мешает догону.
     private fun nextReactionIds(): List<Long> {
         val ids = store.messages.asReversed().asSequence()
+            .filter { it.supportsInteractions }
             .mapNotNull { it.serverId?.takeIf { id -> id in 1L..Int.MAX_VALUE.toLong() } }
             .distinct().toList()
         if (ids.size <= REACTION_LIMIT) {
@@ -750,6 +751,8 @@ class ChatController internal constructor(
                 outcome.serverFinished = true
             }
 
+            is ChatStreamEvent.Routing -> store.appendRoutingEvent(mapMessage(event.message))
+
             is ChatStreamEvent.Reaction -> {
                 if (store.messages.any { it.serverId == event.messageId }) {
                     store.recordReactions(orderedChange(event, ++reactionVersion))
@@ -1109,33 +1112,35 @@ class ChatController internal constructor(
     }
 
     private fun mapHistory(items: List<HistoryMessage>): List<ChatMessage> =
-        items.map { item ->
-            ChatMessage(
-                id = "srv-${item.id}",
-                serverId = item.id,
-                role = item.role,
-                // Автор берётся из `authorKind`, а не выводится из наличия подписи: менеджер
-                // без имени (учётка без ФИО) считался бы ИИ, то есть ответ живого человека в
-                // ленте оказывался бы ответом бота. Отсутствие поля — старая сборка платформы,
-                // фолбэк на прежнее правило.
-                author = if (item.role == "assistant") {
-                    when {
-                        item.authorKind == "manager" -> "manager"
-                        item.authorKind != null -> "ai"
-                        item.authorName != null -> "manager"
-                        else -> "ai"
-                    }
-                } else if (item.isBroadcast) "system" else null,
-                authorName = item.authorName,
-                content = item.content,
-                timestamp = item.createdAtMs,
-                attachments = item.attachments,
-                buttons = item.buttons,
-                replyTo = item.replyTo,
-                reaction = item.reaction,
-                managerReaction = item.managerReaction,
-            )
-        }
+        items.map(::mapMessage)
+
+    private fun mapMessage(item: HistoryMessage): ChatMessage =
+        ChatMessage(
+            id = "srv-${item.id}",
+            serverId = item.id,
+            role = item.role,
+            // Автор берётся из `authorKind`, а не выводится из наличия подписи: менеджер
+            // без имени (учётка без ФИО) считался бы ИИ, то есть ответ живого человека в
+            // ленте оказывался бы ответом бота. Отсутствие поля — старая сборка платформы,
+            // фолбэк на прежнее правило.
+            author = if (item.role == "assistant") {
+                when {
+                    item.authorKind == "manager" -> "manager"
+                    item.authorKind != null -> "ai"
+                    item.authorName != null -> "manager"
+                    else -> "ai"
+                }
+            } else if (item.isBroadcast || item.routingEvent != null) "system" else null,
+            authorName = item.authorName,
+            content = item.content,
+            timestamp = item.createdAtMs,
+            attachments = item.attachments,
+            buttons = item.buttons,
+            replyTo = item.replyTo,
+            reaction = item.reaction,
+            managerReaction = item.managerReaction,
+            routingEvent = item.routingEvent,
+        )
 
     private fun chatError(error: Throwable): ChatError {
         val meerBotError = error as? MeerBotError ?: MeerBotError.Network(error.message ?: "unknown")

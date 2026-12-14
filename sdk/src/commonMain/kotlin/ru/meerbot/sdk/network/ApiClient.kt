@@ -35,6 +35,7 @@ import ru.meerbot.sdk.state.ChatMode
 import ru.meerbot.sdk.state.MessageButton
 import ru.meerbot.sdk.state.MessageQuote
 import ru.meerbot.sdk.state.MessageReactions
+import ru.meerbot.sdk.state.RoutingEvent
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -108,8 +109,11 @@ data class HistoryMessage(
     var buttons: List<MessageButton> = emptyList()
         internal set
 
+    var routingEvent: RoutingEvent? = null
+        internal set
+
     /** Рассылка бэкенда приложения (`POST /api/v1/mobile/outbound`). */
-    val isBroadcast: Boolean get() = role == ROLE_SYSTEM && authorKind == ROLE_SYSTEM
+    val isBroadcast: Boolean get() = routingEvent == null && role == ROLE_SYSTEM && authorKind == ROLE_SYSTEM
 }
 
 /**
@@ -629,6 +633,13 @@ class ApiClient internal constructor(
             val item = raw.optJSONObject(i) ?: continue
             val id = item.optLongOrNull("id") ?: continue
             val role = item.optStringOrNull("role") ?: continue
+            if (!item.isNull("routingEvent") && role == ROLE_SYSTEM) {
+                // Неизвестный тип не должен превратиться в интерактивную рассылку.
+                messages += item.routingMessage() ?: HistoryMessage(
+                    id, ROLE_SYSTEM, item.optString("content"), null, null, parseTimestamp(item.optStringOrNull("createdAt")),
+                )
+                continue
+            }
             messages += HistoryMessage(
                 id = id,
                 role = role,

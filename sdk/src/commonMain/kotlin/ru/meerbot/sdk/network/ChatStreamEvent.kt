@@ -6,6 +6,7 @@ import ru.meerbot.sdk.state.ChatMode
 import ru.meerbot.sdk.state.MessageButton
 import ru.meerbot.sdk.state.MessageQuote
 import ru.meerbot.sdk.state.MessageReactions
+import ru.meerbot.sdk.state.RoutingEvent
 
 /**
  * Типизированные события чат-стрима.
@@ -50,6 +51,7 @@ sealed class ChatStreamEvent {
     data class ContentDelta(val text: String) : ChatStreamEvent()
     object Done : ChatStreamEvent()
     data class Manager(val message: ManagerMessage) : ChatStreamEvent()
+    data class Routing(val message: HistoryMessage) : ChatStreamEvent()
     /** Пропуск поля сохраняет его значение. Явный null снимает реакцию только этого автора. */
     data class Reaction(
         val messageId: Long,
@@ -104,6 +106,7 @@ sealed class ChatStreamEvent {
                     }
                 }
 
+                "routing_event" -> json?.routingMessage()?.let { Routing(it) }
                 "reaction" -> json?.readReactions()
 
                 "manager_message" -> {
@@ -228,4 +231,17 @@ internal fun JSONObject.readQuote(): MessageQuote? = optJSONObject("replyTo")?.l
     val text = quote.opt("text") as? String ?: return@let null
     if (text.length > 400) return@let null
     MessageQuote(sourceId, author, text)
+}
+
+
+/** У истории и отдельного события один контракт. Служебные записи не содержат действий. */
+internal fun JSONObject.routingMessage(): HistoryMessage? {
+    if (opt("role") != ROLE_SYSTEM || opt("authorKind") != ROLE_SYSTEM) return null
+    val kind = RoutingEvent.entries.firstOrNull { it.wireName == opt("routingEvent") } ?: return null
+    val id = (opt("id") as? Number)?.toString()?.toLongOrNull()
+        ?.takeIf { it in 1L..Int.MAX_VALUE.toLong() } ?: return null
+    return HistoryMessage(
+        id, ROLE_SYSTEM, opt("content") as? String ?: "", ROLE_SYSTEM, null,
+        ApiClient.parseTimestamp(opt("createdAt") as? String),
+    ).apply { routingEvent = kind }
 }

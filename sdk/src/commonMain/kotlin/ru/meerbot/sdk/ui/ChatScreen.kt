@@ -342,7 +342,19 @@ fun ChatScreen(
                         // сдвиг под клавиатуру.
                         Column {
                             if (message.id == firstUnreadId) NewMessagesDivider(accent = accent)
-                            MessageBubble(controller = controller, message = message, accent = accent)
+                            if (message.routingEvent != null) {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        message.content,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            } else {
+                                MessageBubble(controller = controller, message = message, accent = accent)
+                            }
                         }
                     }
                 }

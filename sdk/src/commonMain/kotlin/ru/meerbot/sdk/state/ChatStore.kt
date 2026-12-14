@@ -15,6 +15,12 @@ import java.util.concurrent.ConcurrentHashMap
  * Отличие от iOS: `ready`/`retryable` живут здесь, а не на контроллере — в Compose один
  * StateFlow на экран дешевле двух подписок, а поля всё равно нужны только UI.
  */
+/** Подтверждённая сервером смена собеседника. Не выводим события из роли сообщения. */
+enum class RoutingEvent(val wireName: String) {
+    ManagerJoined("manager_joined"),
+    AiResumed("ai_resumed"),
+}
+
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: String,               // "user" | "assistant" | "system"
@@ -48,11 +54,12 @@ data class ChatMessage(
     val replyTo: MessageQuote? = null,
     val reaction: String? = null,
     val managerReaction: String? = null,
+    val routingEvent: RoutingEvent? = null,
 ) {
     /** Рассылка бэкенда приложения (`POST /api/v1/mobile/outbound`): служебное сообщение. */
-    val isBroadcast: Boolean get() = role == "system" && author == "system"
+    val isBroadcast: Boolean get() = routingEvent == null && role == "system" && author == "system"
 
-    val supportsInteractions: Boolean get() = (serverId ?: 0) > 0 && !failed && !streaming &&
+    val supportsInteractions: Boolean get() = routingEvent == null && (serverId ?: 0) > 0 && !failed && !streaming &&
         (role == "user" || role == "assistant" || isBroadcast)
 
     /** Короткая локальная копия до прихода серверной цитаты. Не разрезаем суррогатные пары. */
@@ -133,7 +140,7 @@ class ChatStore {
 
     internal fun recordReactions(update: ChatStreamEvent.Reaction) = _state.update { current ->
         current.copy(messages = current.messages.map { row ->
-            if (row.serverId == update.messageId) row.withReactions(update) else row
+            if (row.serverId == update.messageId && row.routingEvent == null) row.withReactions(update) else row
         })
     }
 
@@ -263,7 +270,7 @@ class ChatStore {
     private fun isSettled(message: ChatMessage, messages: List<ChatMessage>, mode: ChatMode): Boolean {
         if (mode == ChatMode.Human || mode == ChatMode.PendingEscalation) return true
         val serverId = message.serverId ?: return false
-        return messages.any { (it.serverId ?: 0L) > serverId }
+        return messages.any { it.routingEvent == null && (it.serverId ?: 0L) > serverId }
     }
 
     fun appendUserMessage(content: String, attachments: List<Attachment> = emptyList()): ChatMessage =
@@ -317,6 +324,27 @@ class ChatStore {
                 if (m.id == id) m.copy(streaming = false, content = m.content.trimEnd()) else m
             }
         )
+    }
+
+    /** Вставка SSE не двигает курсор истории, иначе можно пропустить соседние строки при обрыве. */
+    internal fun appendRoutingEvent(message: ChatMessage) {
+        val serverId = message.serverId ?: return
+        val routing = message.routingEvent ?: return
+        _state.update { current ->
+            if (current.messages.any { it.serverId == serverId }) return@update current
+            val index = insertionIndex(current.messages, message)
+            val newest = serverId > current.lastServerMessageId && current.messages.none { (it.serverId ?: 0L) > serverId }
+            val mode = when {
+                !newest -> current.mode
+                routing == RoutingEvent.ManagerJoined -> ChatMode.Human
+                else -> ChatMode.Ai
+            }
+            current.copy(
+                messages = current.messages.toMutableList().apply { add(index, message) },
+                mode = mode,
+                operatorTyping = if (newest) null else current.operatorTyping,
+            )
+        }
     }
 
     fun appendOperatorMessage(
@@ -493,8 +521,15 @@ class ChatStore {
                 val existing = if (item.serverId == null) -1 else merged.indexOfFirst { it.serverId == item.serverId }
                 if (existing >= 0) {
                     val existingRow = merged[existing]
+                    if (item.routingEvent != null || existingRow.routingEvent != null) {
+                        if (item.routingEvent != null) merged[existing] = item.copy(id = existingRow.id)
+                        recognized += index
+                        continue
+                    }
                     // meta подтверждает id раньше, чем история приносит реальные mediaId.
                     merged[existing] = existingRow.copy(
+                        // У границы суток часы устройства могут относить строку к другому дню.
+                        timestamp = item.timestamp,
                         attachments = item.attachments.ifEmpty { existingRow.attachments },
                         replyTo = item.replyTo ?: existingRow.replyTo,
                         reaction = if (updateReactions) item.reaction else existingRow.reaction,
@@ -511,6 +546,7 @@ class ChatStore {
                     recognized += index
                     continue
                 }
+                if (item.routingEvent != null) continue
                 val clientId = item.serverId?.let { clientIds[it] }
                 if (clientId != null) {
                     val localIdx = merged.indexOfFirst {
@@ -518,7 +554,7 @@ class ChatStore {
                     }
                     if (localIdx >= 0) {
                         merged[localIdx] = merged[localIdx].copy(
-                            serverId = item.serverId,
+                            serverId = item.serverId, timestamp = item.timestamp,
                             attachments = item.attachments.ifEmpty { merged[localIdx].attachments },
                             replyTo = item.replyTo ?: merged[localIdx].replyTo,
                             reaction = item.reaction,
@@ -533,7 +569,7 @@ class ChatStore {
                 val localIdx = indexOfLocalTwin(merged, item)
                 if (localIdx >= 0) {
                     merged[localIdx] = merged[localIdx].copy(
-                        serverId = item.serverId, failed = false,
+                        serverId = item.serverId, failed = false, timestamp = item.timestamp,
                         attachments = item.attachments.ifEmpty { merged[localIdx].attachments },
                         replyTo = item.replyTo ?: merged[localIdx].replyTo, reaction = item.reaction,
                         managerReaction = item.managerReaction,
@@ -554,6 +590,7 @@ class ChatStore {
 
             // Догон меняет и старые строки, даже если новых сообщений на странице нет.
             if (changes.isNotEmpty()) for (i in merged.indices) {
+                if (merged[i].routingEvent != null) continue
                 val change = changes[merged[i].serverId] ?: continue
                 merged[i] = merged[i].withReactions(change)
             }
