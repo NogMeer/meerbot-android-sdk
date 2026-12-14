@@ -4,6 +4,8 @@ import org.json.JSONObject
 import ru.meerbot.sdk.state.Attachment
 import ru.meerbot.sdk.state.ChatMode
 import ru.meerbot.sdk.state.MessageButton
+import ru.meerbot.sdk.state.MessageQuote
+import ru.meerbot.sdk.state.MessageReactions
 
 /**
  * Типизированные события чат-стрима.
@@ -48,6 +50,14 @@ sealed class ChatStreamEvent {
     data class ContentDelta(val text: String) : ChatStreamEvent()
     object Done : ChatStreamEvent()
     data class Manager(val message: ManagerMessage) : ChatStreamEvent()
+    /** Пропуск поля сохраняет его значение. Явный null снимает реакцию только этого автора. */
+    data class Reaction(
+        val messageId: Long,
+        val reaction: String?,
+        val managerReaction: String?,
+        val hasReaction: Boolean,
+        val hasManagerReaction: Boolean,
+    ) : ChatStreamEvent()
     data class Escalation(val triggered: Boolean, val reason: String) : ChatStreamEvent()
     data class ForwardedToManager(val mode: ChatMode) : ChatStreamEvent()
     object Heartbeat : ChatStreamEvent()
@@ -94,6 +104,8 @@ sealed class ChatStreamEvent {
                     }
                 }
 
+                "reaction" -> json?.readReactions()
+
                 "manager_message" -> {
                     val text = json?.optString("text").orEmpty()
                     val attachments = parseAttachments(json?.optJSONArray("attachments"))
@@ -106,6 +118,10 @@ sealed class ChatStreamEvent {
                             authorName = json?.optStringOrNull("authorName"),
                         ).apply {
                             this.attachments = attachments
+                            replyTo = json?.readQuote()
+                            val update = json?.readReactions()
+                            reaction = update?.reaction
+                            managerReaction = update?.managerReaction
                             // До рассылок сервер слал всегда `assistant`; незнакомое значение —
                             // тоже реплика оператора, а не служебное сообщение.
                             role = if (json?.optStringOrNull("role") == ROLE_SYSTEM) ROLE_SYSTEM else "assistant"
@@ -171,8 +187,45 @@ data class ManagerMessage(
     var buttons: List<MessageButton> = emptyList()
         internal set
 
+    var replyTo: MessageQuote? = null
+        internal set
+    var reaction: String? = null
+        internal set
+    var managerReaction: String? = null
+        internal set
+
     /** Рассылка бэкенда приложения — рисуется служебным сообщением, а не репликой оператора. */
     val isBroadcast: Boolean get() = role == ROLE_SYSTEM
 }
 
 internal const val ROLE_SYSTEM = "system"
+
+internal const val REACTION_LIMIT = 50
+
+internal fun JSONObject.readReactions(
+    id: Long? = (opt("messageId") as? Number)?.toString()?.toLongOrNull(),
+): ChatStreamEvent.Reaction? {
+    if (id == null || id !in 1L..Int.MAX_VALUE.toLong()) return null
+    fun present(key: String): Boolean = has(key) &&
+        (isNull(key) || (opt(key) as? String)?.let { it in MessageReactions.allowed } == true)
+    val visitor = present("reaction")
+    val manager = present("managerReaction")
+    if (!visitor && !manager) return null
+    return ChatStreamEvent.Reaction(
+        id,
+        if (visitor) opt("reaction") as? String else null,
+        if (manager) opt("managerReaction") as? String else null,
+        visitor,
+        manager,
+    )
+}
+
+internal fun JSONObject.readQuote(): MessageQuote? = optJSONObject("replyTo")?.let { quote ->
+    val sourceId = (quote.opt("id") as? Number)?.toString()?.toLongOrNull()
+        ?.takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return@let null
+    val author = quote.opt("authorKind") as? String
+    if (author == null || author !in setOf("user", "manager", "ai", "system")) return@let null
+    val text = quote.opt("text") as? String ?: return@let null
+    if (text.length > 400) return@let null
+    MessageQuote(sourceId, author, text)
+}

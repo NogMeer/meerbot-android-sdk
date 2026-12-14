@@ -1,6 +1,7 @@
 package ru.meerbot.sdk.state
 
 import org.jetbrains.compose.resources.StringResource
+import ru.meerbot.sdk.network.ChatStreamEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +47,7 @@ data class ChatMessage(
     val buttons: List<MessageButton> = emptyList(),
     val replyTo: MessageQuote? = null,
     val reaction: String? = null,
+    val managerReaction: String? = null,
 ) {
     /** Рассылка бэкенда приложения (`POST /api/v1/mobile/outbound`): служебное сообщение. */
     val isBroadcast: Boolean get() = role == "system" && author == "system"
@@ -128,6 +130,17 @@ class ChatStore {
             if (row.serverId == messageId) row.copy(reaction = emoji) else row
         })
     }
+
+    internal fun recordReactions(update: ChatStreamEvent.Reaction) = _state.update { current ->
+        current.copy(messages = current.messages.map { row ->
+            if (row.serverId == update.messageId) row.withReactions(update) else row
+        })
+    }
+
+    private fun ChatMessage.withReactions(change: ChatStreamEvent.Reaction) = copy(
+        reaction = if (change.hasReaction) change.reaction else reaction,
+        managerReaction = if (change.hasManagerReaction) change.managerReaction else managerReaction,
+    )
 
     internal fun recordRating(messageId: Long, buttonId: String, value: Int) = _state.update { current ->
         current.copy(messages = current.messages.map { message ->
@@ -310,16 +323,27 @@ class ChatStore {
         content: String,
         authorName: String?,
         attachments: List<Attachment> = emptyList(),
+        serverId: Long? = null,
+        replyTo: MessageQuote? = null,
+        reaction: String? = null,
+        managerReaction: String? = null,
     ) {
         val msg = ChatMessage(
             role = "assistant",
+            serverId = serverId,
+            replyTo = replyTo,
+            reaction = reaction,
+            managerReaction = managerReaction,
             author = "manager",
             authorName = authorName,
             content = content,
             attachments = attachments,
         )
-        _state.update { it.copy(messages = it.messages + msg) }
-        rememberEchoFloor(msg.id)
+        _state.update { current ->
+            if (serverId != null && current.messages.any { it.serverId == serverId }) return@update current
+            current.copy(messages = current.messages + msg)
+        }
+        if (serverId == null) rememberEchoFloor(msg.id)
     }
 
     /**
@@ -332,6 +356,9 @@ class ChatStore {
         serverId: Long?,
         attachments: List<Attachment> = emptyList(),
         buttons: List<MessageButton> = emptyList(),
+        replyTo: MessageQuote? = null,
+        reaction: String? = null,
+        managerReaction: String? = null,
     ) {
         _state.update { current ->
             if (serverId != null && current.messages.any { it.serverId == serverId }) return@update current
@@ -342,6 +369,9 @@ class ChatStore {
                 serverId = serverId,
                 attachments = attachments,
                 buttons = buttons,
+                replyTo = replyTo,
+                reaction = reaction,
+                managerReaction = managerReaction,
             )
             // Курсор догона не двигаем: строки старше рассылки (например, ответ ИИ из
             // параллельного потока) могли ещё не прийти, и `since=` их бы пропустил.
@@ -449,6 +479,7 @@ class ChatStore {
         items: List<ChatMessage>,
         clientIds: Map<Long, String>,
         updateReactions: Boolean = true,
+        changes: Map<Long, ChatStreamEvent.Reaction> = emptyMap(),
     ): Int {
         var added = 0
         var confirmedNow: List<String> = emptyList()
@@ -465,6 +496,7 @@ class ChatStore {
                     merged[existing] = existingRow.copy(
                         replyTo = item.replyTo ?: existingRow.replyTo,
                         reaction = if (updateReactions) item.reaction else existingRow.reaction,
+                        managerReaction = if (updateReactions) item.managerReaction else existingRow.managerReaction,
                     )
                     // Повторная история может закрыть оценку, но устаревшая не должна открыть её снова.
                     val rating = item.buttons.firstOrNull { it.type == "rating" && it.value != null }
@@ -487,6 +519,7 @@ class ChatStore {
                             serverId = item.serverId,
                             replyTo = item.replyTo ?: merged[localIdx].replyTo,
                             reaction = item.reaction,
+                            managerReaction = item.managerReaction,
                         )
                         confirmed += merged[localIdx].id
                         recognized += index
@@ -499,6 +532,7 @@ class ChatStore {
                     merged[localIdx] = merged[localIdx].copy(
                         serverId = item.serverId, failed = false,
                         replyTo = item.replyTo ?: merged[localIdx].replyTo, reaction = item.reaction,
+                        managerReaction = item.managerReaction,
                     )
                     recognized += index
                 }
@@ -512,6 +546,12 @@ class ChatStore {
                 if (item.serverId != null && merged.any { it.serverId == item.serverId }) continue
                 merged.add(insertionIndex(merged, item), item)
                 inserted++
+            }
+
+            // Догон меняет и старые строки, даже если новых сообщений на странице нет.
+            if (changes.isNotEmpty()) for (i in merged.indices) {
+                val change = changes[merged[i].serverId] ?: continue
+                merged[i] = merged[i].withReactions(change)
             }
 
             // Реакция сервера ищется по ленте ПОСЛЕ вставки: ответ обычно приходит той же страницей.

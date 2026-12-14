@@ -67,13 +67,14 @@ fun MessageAttachments(
     onSurface: Color,
     accent: Color,
     modifier: Modifier = Modifier,
+    fileContent: (@Composable (Attachment, () -> Unit) -> Unit)? = null,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         message.attachments.forEach { attachment ->
             if (attachment.isImage) {
                 AttachmentImage(controller, message.serverId, attachment)
             } else {
-                AttachmentFileTile(controller, message.serverId, attachment, onSurface, accent)
+                AttachmentFileTile(controller, message.serverId, attachment, onSurface, accent, fileContent)
             }
         }
     }
@@ -226,12 +227,26 @@ private fun AttachmentFileTile(
     attachment: Attachment,
     onSurface: Color,
     accent: Color,
+    fileContent: (@Composable (Attachment, () -> Unit) -> Unit)?,
 ) {
     val opener = rememberFileOpener()
     val notify = LocalNotify.current
     val scope = rememberCoroutineScope()
     val downloadFailed = stringResource(Res.string.meerbot_attachment_download_failed)
     val noViewer = stringResource(Res.string.meerbot_attachment_no_viewer)
+    val open: () -> Unit = {
+        scope.launch {
+            when (openAttachment(opener, controller, messageServerId, attachment)) {
+                OpenResult.DownloadFailed -> notify(Notice(downloadFailed, long = false))
+                OpenResult.NoViewer -> notify(Notice(noViewer, long = true))
+                else -> Unit
+            }
+        }
+    }
+    if (fileContent != null && attachment.kind == Attachment.KIND_DOCUMENT) {
+        fileContent(attachment, open)
+        return
+    }
     val tileDescription = stringResource(Res.string.meerbot_attachment_file, attachment.fileName)
 
     Row(
@@ -239,16 +254,7 @@ private fun AttachmentFileTile(
             .widthIn(max = 260.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable {
-                scope.launch {
-                    val opened = openAttachment(opener, controller, messageServerId, attachment)
-                    if (opened == OpenResult.DownloadFailed) {
-                        notify(Notice(downloadFailed, long = false))
-                    } else if (opened == OpenResult.NoViewer) {
-                        notify(Notice(noViewer, long = true))
-                    }
-                }
-            }
+            .clickable(onClick = open)
             .padding(10.dp)
             .semantics { contentDescription = tileDescription },
         verticalAlignment = Alignment.CenterVertically,

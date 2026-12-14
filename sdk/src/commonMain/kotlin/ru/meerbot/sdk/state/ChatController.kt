@@ -14,6 +14,7 @@ import ru.meerbot.sdk.network.ChatStreamEvent
 import ru.meerbot.sdk.network.HistoryMessage
 import ru.meerbot.sdk.network.HistoryPage
 import ru.meerbot.sdk.network.MeerBotError
+import ru.meerbot.sdk.network.REACTION_LIMIT
 import ru.meerbot.sdk.internal.SdkLog
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -201,6 +202,7 @@ class ChatController internal constructor(
         identityEpoch.incrementAndGet()
         // Отметки прочитанного и «есть переписка» принадлежали прежнему человеку.
         readTracker.reset()
+        resetReactionSync()
         catchUpSuspended = false
         stop()
         pendingOutgoing.clear()
@@ -214,7 +216,47 @@ class ChatController internal constructor(
     val conversationIds: StateFlow<Long?> get() = client.conversationIds
     val quickReplies: StateFlow<List<QuickReply>> get() = client.quickReplies
     private val pendingTaps = mutableMapOf<String, ApiClient.ChatTap>()
+    // Последовательность начала GET и завершения PUT/SSE. Запоздалые ответы не
+    // должны возвращать ни свою снятую реакцию, ни старую реакцию оператора.
     private var reactionVersion = 0L
+    private val visitorVersions = mutableMapOf<Long, Long>()
+    private val managerVersions = mutableMapOf<Long, Long>()
+    private var beforeReactionId: Long? = null
+
+    private fun resetReactionSync() {
+        visitorVersions.clear()
+        managerVersions.clear()
+        beforeReactionId = null
+    }
+
+    // Половина окна всегда за последними сообщениями, вторая обходит более
+    // старые по id, поэтому непрерывное поступление новых строк не мешает догону.
+    private fun nextReactionIds(): List<Long> {
+        val ids = store.messages.asReversed().asSequence()
+            .mapNotNull { it.serverId?.takeIf { id -> id in 1L..Int.MAX_VALUE.toLong() } }
+            .distinct().toList()
+        if (ids.size <= REACTION_LIMIT) {
+            beforeReactionId = null
+            return ids
+        }
+        val recent = ids.take(REACTION_LIMIT / 2)
+        val older = ids.drop(recent.size)
+        val bound = beforeReactionId
+        val offset = if (bound == null) 0 else older.indexOfFirst { it < bound }.coerceAtLeast(0)
+        val window = older.drop(offset).take(REACTION_LIMIT - recent.size)
+        beforeReactionId = if (offset + window.size == older.size) null else window.last()
+        return recent + window
+    }
+
+    private fun orderedChange(change: ChatStreamEvent.Reaction, version: Long): ChatStreamEvent.Reaction {
+        val id = change.messageId
+        val visitor = change.hasReaction && version >= (visitorVersions[id] ?: 0)
+        val manager = change.hasManagerReaction && version >= (managerVersions[id] ?: 0)
+        if (visitor) visitorVersions[id] = version
+        if (manager) managerVersions[id] = version
+        return change.copy(hasReaction = visitor, hasManagerReaction = manager)
+    }
+
     private val reactionRequests = mutableSetOf<Pair<Int, Long>>()
     private val ratingRequests = mutableSetOf<Triple<Int, Long, String>>()
 
@@ -249,7 +291,7 @@ class ChatController internal constructor(
         try {
             client.setReaction(messageId, emoji)
             if (epoch != identityEpoch.get() || revision != client.deviceRevision) throw MeerBotError.Cancelled
-            reactionVersion++
+            visitorVersions[messageId] = ++reactionVersion
             store.recordReaction(messageId, emoji)
         } finally {
             reactionRequests.remove(key)
@@ -548,8 +590,11 @@ class ChatController internal constructor(
                 reconcileDevice()
                 val revision = client.deviceRevision
                 val cursor = store.lastServerMessageId
-                val reactionAtStart = reactionVersion
-                val response = client.history(since = if (cursor > 0) cursor else null, limit = 50)
+                val reactionAtStart = ++reactionVersion
+                val response = client.historyWithReactions(
+                    since = cursor.takeIf { it > 0 }, limit = 50,
+                    reactionIds = nextReactionIds(),
+                )
                 if (identityEpoch.get() != startedEpoch) return null
                 // Устройство сменилось, пока шёл запрос: страница отобрана по курсору прежнего
                 // треда и полной не является — курсор сбрасывается, страница перечитывается.
@@ -705,6 +750,12 @@ class ChatController internal constructor(
                 outcome.serverFinished = true
             }
 
+            is ChatStreamEvent.Reaction -> {
+                if (store.messages.any { it.serverId == event.messageId }) {
+                    store.recordReactions(orderedChange(event, ++reactionVersion))
+                }
+            }
+
             is ChatStreamEvent.Manager -> if (event.message.isBroadcast) {
                 // Рассылка бэкенда приложения: служебное сообщение. Индикатор «печатает» не
                 // трогаем и ответом на отправку не считаем — это не реакция на сообщение
@@ -714,12 +765,19 @@ class ChatController internal constructor(
                     serverId = event.message.messageId.takeIf { it > 0L },
                     attachments = event.message.attachments,
                     buttons = event.message.buttons,
+                    replyTo = event.message.replyTo,
+                    reaction = event.message.reaction,
+                    managerReaction = event.message.managerReaction,
                 )
             } else {
                 store.appendOperatorMessage(
                     event.message.text,
                     event.message.authorName,
                     event.message.attachments,
+                    serverId = event.message.messageId.takeIf { it > 0L },
+                    replyTo = event.message.replyTo,
+                    reaction = event.message.reaction,
+                    managerReaction = event.message.managerReaction,
                 )
                 store.setOperatorTyping(null)
                 outcome.answered = true
@@ -793,6 +851,7 @@ class ChatController internal constructor(
         val revision = client.deviceRevision
         if (revision == knownDeviceRevision) return false
         knownDeviceRevision = revision
+        resetReactionSync()
         store.resetForDeviceChange()
         return true
     }
@@ -895,6 +954,9 @@ class ChatController internal constructor(
             mergeHistory(tail)
             store.setHasOlder(tail.hasMore)
             store.retainTail(LATEST_LIMIT)
+            val retained = store.messages.mapNotNull { it.serverId }.toSet()
+            visitorVersions.keys.retainAll(retained)
+            managerVersions.keys.retainAll(retained)
             observeFeed()
             return
         }
@@ -910,7 +972,7 @@ class ChatController internal constructor(
         if (readBefore != null) {
             var oldest = tail.items.mapNotNull { it.serverId }.minOrNull()
             while (hasOlder && oldest != null && oldest > readBefore && older.size < MAX_UNREAD_BACKFILL_PAGES) {
-                val reactionAtStart = reactionVersion
+                val reactionAtStart = ++reactionVersion
                 val page = try {
                     client.history(before = oldest, limit = OLDER_PAGE_LIMIT)
                 } catch (e: CancellationException) {
@@ -939,6 +1001,7 @@ class ChatController internal constructor(
     private fun combine(batches: List<HistoryBatch>, hasMore: Boolean) = HistoryBatch(
         reactionAtStart = batches.minOf { it.reactionAtStart },
         items = batches.flatMap { it.items },
+        changes = batches.flatMap { it.changes },
         clientIds = batches.fold(emptyMap()) { acc, b -> acc + b.clientIds },
         clientIdsSupported = batches.any { it.clientIdsSupported },
         hasMore = hasMore,
@@ -959,7 +1022,7 @@ class ChatController internal constructor(
         store.setLoadingOlder(true)
         olderJob = scope.launch {
             try {
-                val reactionAtStart = reactionVersion
+                val reactionAtStart = ++reactionVersion
                 val page = client.history(before = before, limit = if (latestFirst) LATEST_LIMIT else OLDER_PAGE_LIMIT)
                 // Сменился пользователь или устройство — страница от чужого треда.
                 if (identityEpoch.get() != startedEpoch || client.deviceRevision != revision) {
@@ -1006,8 +1069,8 @@ class ChatController internal constructor(
      */
     private suspend fun fetchHistory(limit: Int = 50): HistoryBatch? {
         val startedEpoch = identityEpoch.get()
-        val reactionAtStart = reactionVersion
-        val page = client.history(limit = limit)
+        val reactionAtStart = ++reactionVersion
+        val page = client.historyWithReactions(limit = limit, reactionIds = nextReactionIds())
         if (identityEpoch.get() != startedEpoch) return null
         // Страница — уже от текущего устройства (запрос без курсора), поэтому серверные строки
         // прежнего треда убираются перед слиянием, а не после.
@@ -1019,6 +1082,7 @@ class ChatController internal constructor(
     /** Страница истории, готовая к слиянию: строки и `clientMessageId` строк пользователя. */
     private class HistoryBatch(
         val reactionAtStart: Long,
+        val changes: List<ChatStreamEvent.Reaction>,
         val items: List<ChatMessage>,
         val clientIds: Map<Long, String>,
         val clientIdsSupported: Boolean,
@@ -1029,6 +1093,7 @@ class ChatController internal constructor(
         reactionAtStart = reactionAtStart,
         hasMore = page.hasMore,
         items = mapHistory(page.messages),
+        changes = page.messages.mapNotNull { it.interaction } + page.reactions,
         clientIds = page.messages.mapNotNull { item ->
             item.clientMessageId?.let { item.id to it }
         }.toMap(),
@@ -1039,8 +1104,8 @@ class ChatController internal constructor(
         // Признак поддержки — по наличию ключа у строк пользователя, даже пустого: только он
         // говорит, что молчание сервера об id означает «строка не наша», а не «старый сервер».
         if (batch.clientIdsSupported) store.markClientIdsSupported()
-        // Страница, начатая до подтверждения PUT, не может откатить более новую реакцию.
-        return store.mergeServerMessages(batch.items, batch.clientIds, batch.reactionAtStart == reactionVersion)
+        val changes = batch.changes.associate { it.messageId to orderedChange(it, batch.reactionAtStart) }
+        return store.mergeServerMessages(batch.items, batch.clientIds, updateReactions = false, changes = changes)
     }
 
     private fun mapHistory(items: List<HistoryMessage>): List<ChatMessage> =
@@ -1068,6 +1133,7 @@ class ChatController internal constructor(
                 buttons = item.buttons,
                 replyTo = item.replyTo,
                 reaction = item.reaction,
+                managerReaction = item.managerReaction,
             )
         }
 

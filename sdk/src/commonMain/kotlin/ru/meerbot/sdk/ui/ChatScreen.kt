@@ -460,7 +460,10 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
     val bubbleDescription = buildString {
         append(roleDescription)
         append(": ")
+        message.replyTo?.let { append(it.text.ifEmpty { attachmentLabel }).append(" · ") }
         if (hasText) append(message.content)
+        message.reaction?.let { append(" ").append(it) }
+        message.managerReaction?.let { append(" ").append(it) }
         message.attachments.forEach {
             if (isNotEmpty() && last() != ' ') append(" ")
             append(attachmentLabel)
@@ -508,6 +511,17 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                 }
+                message.replyTo?.let { quote ->
+                    Text(
+                        quote.text.ifEmpty { attachmentLabel },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = textColor.copy(alpha = 0.8f),
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.background(textColor.copy(alpha = 0.1f), RoundedCornerShape(6.dp)).padding(6.dp),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 if (message.attachments.isNotEmpty()) {
                     MessageAttachments(
                         controller = controller,
@@ -534,6 +548,12 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                         color = textColor,
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                }
+                if (message.reaction != null || message.managerReaction != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        message.reaction?.let { Text(it, color = textColor) }
+                        message.managerReaction?.let { Text(it, color = textColor) }
+                    }
                 }
                 if (hasButtons) {
                     Spacer(modifier = Modifier.height(8.dp))

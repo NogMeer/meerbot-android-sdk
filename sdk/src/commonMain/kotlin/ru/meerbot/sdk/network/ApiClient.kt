@@ -64,6 +64,7 @@ data class HistoryPage(
      * В теле класса — вне конструктора и `equals` публичного data-класса.
      */
     internal var clientMessageIdsSupported: Boolean = false
+    internal var reactions: List<ChatStreamEvent.Reaction> = emptyList()
 }
 
 /** Сообщение из истории `/api/v1/mobile/messages`. */
@@ -88,8 +89,9 @@ data class HistoryMessage(
         internal set
     var replyTo: MessageQuote? = null
         internal set
-    var reaction: String? = null
-        internal set
+    internal var interaction: ChatStreamEvent.Reaction? = null
+    val reaction get() = interaction?.reaction
+    val managerReaction get() = interaction?.managerReaction
 
     /**
      * Вложения строки. В теле класса, а не в конструкторе, — по той же причине, что
@@ -590,7 +592,16 @@ class ApiClient internal constructor(
      * Окно: без курсоров — хвост треда; [since] — новее (догон); [before] — старее (подгрузка
      * при прокрутке вверх). Курсоры взаимоисключающие. Страница всегда по возрастанию id.
      */
-    suspend fun history(since: Long? = null, before: Long? = null, limit: Int = 50): HistoryPage {
+    suspend fun history(since: Long? = null, before: Long? = null, limit: Int = 50): HistoryPage =
+        historyWithReactions(since, before, limit, emptyList())
+
+    internal suspend fun historyWithReactions(
+        since: Long? = null,
+        before: Long? = null,
+        limit: Int = 50,
+        reactionIds: List<Long>,
+    ): HistoryPage {
+        require(reactionIds.size <= REACTION_LIMIT && reactionIds.all { it in 1L..Int.MAX_VALUE.toLong() })
         require(since == null || before == null) { "since и before взаимоисключающие" }
         val startedIn = currentGeneration()
         val initialConversation = conversationId
@@ -599,6 +610,7 @@ class ApiClient internal constructor(
             .addQueryParameter("limit", limit.toString())
             .apply { if (since != null) addQueryParameter("since", since.toString()) }
             .apply { if (before != null) addQueryParameter("before", before.toString()) }
+            .apply { if (reactionIds.isNotEmpty()) addQueryParameter("reactionIds", reactionIds.distinct().joinToString(",")) }
             .build()
 
         val json = executeAuthorizedJson { token ->
@@ -630,16 +642,8 @@ class ApiClient internal constructor(
                     clientIdsSupported = true
                     clientMessageId = item.optStringOrNull("clientMessageId")?.lowercase()
                 }
-                replyTo = item.optJSONObject("replyTo")?.let { quote ->
-                    val sourceId = (quote.opt("id") as? Number)?.toString()?.toLongOrNull()
-                        ?.takeIf { it in 1..Int.MAX_VALUE.toLong() } ?: return@let null
-                    val author = quote.optStringOrNull("authorKind")
-                    if (author == null || author !in setOf("user", "manager", "ai", "system")) return@let null
-                    val text = quote.opt("text") as? String ?: return@let null
-                    if (text.length > 400) return@let null
-                    MessageQuote(sourceId, author, text)
-                }
-                reaction = item.optStringOrNull("reaction")?.takeIf { it in MessageReactions.allowed }
+                replyTo = item.readQuote()
+                interaction = item.readReactions(id)
                 attachments = parseAttachments(item.optJSONArray("attachments"))
                 buttons = parseButtons(item.optJSONArray("buttons"))
             }
@@ -662,7 +666,15 @@ class ApiClient internal constructor(
             messages = messages,
             hasMore = json.optBoolean("hasMore", false),
             mode = ChatMode.from(json.optStringOrNull("mode")),
-        ).apply { clientMessageIdsSupported = clientIdsSupported }
+        ).apply {
+            clientMessageIdsSupported = clientIdsSupported
+            val changes = json.optJSONArray("reactions")
+            if (changes != null) {
+                reactions = (0 until minOf(changes.length(), REACTION_LIMIT)).mapNotNull { index ->
+                    changes.optJSONObject(index)?.readReactions()?.takeIf { it.messageId in reactionIds }
+                }
+            }
+        }
     }
 
     // ─── Вложения ─────────────────────────────────────────────────────────────────────────
