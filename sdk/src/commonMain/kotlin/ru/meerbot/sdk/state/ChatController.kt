@@ -726,10 +726,8 @@ class ChatController internal constructor(
     private fun offerRetryIfUnanswered(userMessageId: String, text: String, error: ChatError? = null): Boolean {
         if (!store.isIdConfirmed(userMessageId)) return false
         if (store.isSettled(userMessageId)) return false
-        store.setFailed(userMessageId, true)
-        store.setRetryable(text)
-        // Догон между ошибкой и этой проверкой снимает баннер, если повторять было нечего.
-        if (error != null) store.setError(error)
+        // Догон мог снять баннер. Восстанавливаем его в том же снимке, что и повтор.
+        store.offerRetry(userMessageId, text, error)
         return true
     }
 
@@ -774,8 +772,7 @@ class ChatController internal constructor(
             return
         }
         if (message.serverId != null) return
-        store.setFailed(userMessageId, true)
-        store.setRetryable(text)
+        store.offerRetry(userMessageId, text)
     }
 
     /**
@@ -803,8 +800,7 @@ class ChatController internal constructor(
         // Отмена в той же эпохе — рукопожатие исчерпало попытки, пока хост менял токены. Сессии
         // нет, сообщение не ушло: молча проглотить её значило бы потерять его без следа.
         if (error is MeerBotError.Cancelled) {
-            store.setFailed(userMessageId, true)
-            store.setRetryable(text)
+            store.offerRetry(userMessageId, text)
             return
         }
 
@@ -830,8 +826,7 @@ class ChatController internal constructor(
             return
         }
 
-        store.setFailed(userMessageId, true)
-        store.setRetryable(text)
+        store.offerRetry(userMessageId, text)
     }
 
     /**

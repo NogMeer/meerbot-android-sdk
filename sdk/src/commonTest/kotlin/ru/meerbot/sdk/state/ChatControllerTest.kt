@@ -1,7 +1,9 @@
 package ru.meerbot.sdk.state
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
@@ -1489,6 +1491,11 @@ class ChatControllerClientMessageIdTest {
         }
         dispatcher.historyFallback = { historyOf(userEcho(7L, sentIds.last())) }
 
+        // Читаем первое изменение сразу в потоке публикации: обычный подписчик может пропустить
+        // промежуточное состояние и получить уже исправленный снимок.
+        val firstFailure = scope.async(Dispatchers.Unconfined) {
+            controller.state.first { it.retryable != null || it.messages.any { row -> row.failed } }
+        }
         main.run { controller.send("привет") }
 
         await(controller) { it.retryable != null }
@@ -1498,6 +1505,11 @@ class ChatControllerClientMessageIdTest {
         assertEquals(Res.string.meerbot_err_ai_unavailable, state.connectionError?.messageRes)
         assertTrue(state.messages.single { it.role == "user" }.failed)
         assertTrue(!state.sending)
+
+        val first = runBlocking { withTimeout(5_000) { firstFailure.await() } }
+        assertEquals("привет", first.retryable)
+        assertEquals("ai_unavailable", first.connectionError?.code)
+        assertTrue(first.messages.single { it.role == "user" }.failed)
     }
 
     /** Диалог ведёт человек: ответ придёт от него, и «Повторить» на доставленном не нужен. */

@@ -319,6 +319,17 @@ class ChatStore {
         }
     }
 
+    /** Первый снимок с ошибкой строки уже содержит повтор и причину, даже для немедленного подписчика. */
+    internal fun offerRetry(id: String, text: String, error: ChatError? = null) = _state.update { current ->
+        val index = current.messages.indexOfFirst { it.id == id && it.role == "user" }
+        if (index < 0) return@update current // Ленту сбросили при смене пользователя.
+        current.copy(
+            messages = current.messages.toMutableList().apply { this[index] = this[index].copy(failed = true) },
+            retryable = text,
+            connectionError = error ?: current.connectionError,
+        )
+    }
+
     /** Пометить сообщение недоставленным (обрыв сети) либо снять пометку при повторе. */
     fun setFailed(id: String, value: Boolean) = _state.update { current ->
         current.copy(
