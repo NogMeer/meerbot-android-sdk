@@ -1262,7 +1262,8 @@ class ChatControllerCatchUpTest {
         dispatcher.historyFallback = { ScriptedDispatcher.history(mode = "human") }
         main.run { controller.start() }
         await(controller) { it.connectionError == null }
-        assertTrue(scope.coroutineContext.job.children.any { it.isActive })
+        // В момент снятия ошибки активен ещё сам догон. Проверяем опрос после его завершения.
+        main.run { assertTrue(scope.coroutineContext.job.children.any { it.isActive }) }
     }
 
     /** Возврат из фона — не действие пользователя в чате: остановленный догон он не будит. */
@@ -1471,7 +1472,8 @@ class ChatControllerClientMessageIdTest {
         main.run { controller.refresh() }
 
         await(controller) { s -> s.retryable == null && s.messages.any { it.serverId == 8L } }
-        val state = controller.state.value
+        // Слияние ленты снимает повтор, а баннер сбрасывается в конце того же догона.
+        val state = main.run { controller.state.value }
         assertTrue(state.messages.none { it.failed })
         assertNull(state.connectionError)
     }

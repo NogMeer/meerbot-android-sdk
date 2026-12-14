@@ -6,7 +6,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -127,15 +126,21 @@ class UnreadControllerTest {
             withTimeout(5_000) {
                 // start() — с «главного» потока теста; догон уходит в scope.
                 controller.start()
+                // Счётчик сброшен уже для видимой строки 11, ещё до получения страницы с 13.
+                assertEquals(0, unread.value)
                 controller.state.first { s -> s.messages.any { it.serverId == 13L } }
             }
         }
-        runBlocking { withTimeout(5_000) { unread.first { it == 0 } } }
-
-        assertEquals(listOf(11L), emitted)
-        assertEquals(10L, controller.unreadAnchor.value)
-        assertEquals(13L, markers.lastReadId)
-        main.run { controller.stop() }
+        // Подписчик ленты может возобновиться прямо внутри mergeHistory, до observeFeed.
+        // Следующая задача на том же главном потоке читает уже обработанную страницу целиком.
+        main.run {
+            assertEquals(0, unread.value)
+            assertEquals(listOf(11L), emitted)
+            assertEquals(10L, controller.unreadAnchor.value)
+            assertEquals(13L, markers.lastReadId)
+            assertEquals(13L, markers.lastSeenId)
+            controller.stop()
+        }
     }
 
     @Test
