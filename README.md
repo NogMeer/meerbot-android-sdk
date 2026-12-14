@@ -280,6 +280,25 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
 
 Контракт вебхука — [meerbot.ru/docs/mobile-sdk/webhook](https://meerbot.ru/docs/mobile-sdk/webhook).
 
+### Кнопки-ссылки и рассылка (с 0.7.0)
+
+Ваш бэкенд может сам написать пользователю — текст, картинку или видео и до трёх кнопок со
+ссылками (`POST /api/v1/mobile/outbound`, контракт — [meerbot.ru/docs/mobile-sdk/webhook](https://meerbot.ru/docs/mobile-sdk/webhook#задача-3-рассылка-пользователю-от-вашего-бэкенда)). В чате такое
+сообщение показывается служебным, кнопки — на всю ширину пузыря. Нажатие на кнопку сначала
+получает приложение:
+
+```kotlin
+MeerBot.onLinkTap = { url ->
+    if (url.startsWith("myapp://")) { router.open(url); true } else false // остальное откроет система
+}
+```
+
+Обработчик зовётся на главном потоке. Вернули `false` или он не задан — ссылку открывает
+система (Android — `ACTION_VIEW`, desktop — браузер). Свою схему (`myapp`) сначала добавьте в
+кабинете в «Разрешённые схемы кнопок», иначе сервер не примет такую кнопку. Рассылка не
+попадает в `unreadCount` и `incomingMessages` — о ней пользователя уведомляет ваш бэкенд.
+
+
 ---
 
 ## Что делает SDK
@@ -293,6 +312,7 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
 | Протухшая сессия | 15-минутный JWT обновляется прозрачно, запрос повторяется ровно один раз; с 0.2.9 так же — `device_not_found` / `device_claim_missing` |
 | Идентификация | `identify(token)` — подпись вашего бэкенда, статус наружу; `identify(null)` — выход |
 | Сброс | `MeerBot.reset()` — установка, визитор, лента, токены и неотправленный выход на устройстве |
+| Рассылка и кнопки | `manager_message` с `role: "system"` → служебное сообщение с кнопками-ссылками; нажатие — `MeerBot.onLinkTap`, иначе система (с 0.7.0) |
 
 Идентификатор установки и `visitorUuid` хранятся в `EncryptedSharedPreferences` (Android) или
 в `MeerBotSecureStore` хоста (desktop); JWT живёт только в памяти — 15 минут, обновляется

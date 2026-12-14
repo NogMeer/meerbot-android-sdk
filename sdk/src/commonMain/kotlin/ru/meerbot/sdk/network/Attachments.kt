@@ -3,6 +3,8 @@ package ru.meerbot.sdk.network
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.meerbot.sdk.state.Attachment
+import ru.meerbot.sdk.state.MessageButton
+import java.net.URI
 
 /**
  * Ответ загрузки `POST /api/v1/mobile/upload`. Клиент передаёт `uploadId` в отправку сообщения
@@ -63,3 +65,23 @@ private fun JSONObject.optStringOrNull(key: String): String? =
 
 private fun JSONObject.optIntOrNull(key: String): Int? =
     if (isNull(key) || !has(key)) null else optInt(key).takeIf { it > 0 }
+
+/**
+ * Разбор `buttons` из истории и `manager_message`. Запись без текста или со ссылкой без схемы
+ * пропускается: кнопка, которая ничего не открывает, хуже её отсутствия. Больше
+ * [MessageButton.MAX_COUNT] — обрезается.
+ */
+internal fun parseButtons(array: JSONArray?): List<MessageButton> {
+    if (array == null || array.length() == 0) return emptyList()
+    val result = ArrayList<MessageButton>(MessageButton.MAX_COUNT)
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+        val text = item.optStringOrNull("text")?.takeIf { it.isNotBlank() } ?: continue
+        val url = item.optStringOrNull("url") ?: continue
+        val scheme = runCatching { URI(url).scheme }.getOrNull()
+        if (scheme.isNullOrEmpty()) continue
+        result += MessageButton(text = text, url = url)
+        if (result.size == MessageButton.MAX_COUNT) break
+    }
+    return result
+}

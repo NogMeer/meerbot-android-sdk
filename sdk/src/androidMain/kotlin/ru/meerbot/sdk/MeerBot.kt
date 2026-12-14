@@ -195,6 +195,16 @@ object MeerBot {
      */
     val incomingMessages: SharedFlow<MeerBotIncoming> get() = MeerBotCore.incomingMessages
 
+    /**
+     * Нажатие кнопки-ссылки в сообщении (кнопки приходят с рассылкой вашего бэкенда,
+     * `POST /api/v1/mobile/outbound`). Получает URL как есть (`https://…` или `myapp://…`).
+     * Вернули `true` — ссылку обработало приложение; `false` или обработчик не задан — SDK
+     * открывает её системой. Зовётся на главном потоке.
+     */
+    var onLinkTap: ((String) -> Boolean)?
+        get() = MeerBotCore.onLinkTap
+        set(value) { MeerBotCore.onLinkTap = value }
+
     /** Что сервер сделал с identity на последнем рукопожатии. */
     fun identityStatus(): IdentityStatus = MeerBotCore.identityStatus()
 

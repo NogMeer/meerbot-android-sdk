@@ -51,4 +51,6 @@
     <string name="meerbot_attachment_open_external">Open in app</string>
     <string name="meerbot_attachment_viewer_close">Close preview</string>
     <string name="meerbot_new_messages">New messages</string>
+    <string name="meerbot_message_broadcast">App message</string>
+    <string name="meerbot_link_no_handler">No app can open this link.</string>
 </resources>

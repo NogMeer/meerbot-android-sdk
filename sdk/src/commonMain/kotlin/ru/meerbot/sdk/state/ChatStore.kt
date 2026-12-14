@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: String,               // "user" | "assistant" | "system"
-    val author: String? = null,     // "ai" | "manager" | null
+    val author: String? = null,     // "ai" | "manager" | "system" (рассылка) | null
     val authorName: String? = null,
     val content: String,
     val streaming: Boolean = false,
@@ -39,7 +39,15 @@ data class ChatMessage(
      * байты в [LocalMediaCache]); у серверных строк — с настоящим `mediaId`.
      */
     val attachments: List<Attachment> = emptyList(),
-)
+    /**
+     * Кнопки-ссылки — только у рассылки бэкенда приложения ([isBroadcast]). Последний параметр
+     * по той же причине, что [serverId].
+     */
+    val buttons: List<MessageButton> = emptyList(),
+) {
+    /** Рассылка бэкенда приложения (`POST /api/v1/mobile/outbound`): служебное сообщение. */
+    val isBroadcast: Boolean get() = role == "system" && author == "system"
+}
 
 enum class ChatMode(val raw: String) {
     Ai("ai"),
@@ -274,6 +282,33 @@ class ChatStore {
         )
         _state.update { it.copy(messages = it.messages + msg) }
         rememberEchoFloor(msg.id)
+    }
+
+    /**
+     * Рассылка бэкенда приложения, пришедшая в открытый поток (`manager_message` с
+     * `role: "system"`). [serverId] — `messageId` события: догон ленты узнаёт строку по нему и
+     * не кладёт её второй раз; повторное событие с тем же id игнорируется.
+     */
+    fun appendBroadcastMessage(
+        content: String,
+        serverId: Long?,
+        attachments: List<Attachment> = emptyList(),
+        buttons: List<MessageButton> = emptyList(),
+    ) {
+        _state.update { current ->
+            if (serverId != null && current.messages.any { it.serverId == serverId }) return@update current
+            val msg = ChatMessage(
+                role = "system",
+                author = "system",
+                content = content,
+                serverId = serverId,
+                attachments = attachments,
+                buttons = buttons,
+            )
+            // Курсор догона не двигаем: строки старше рассылки (например, ответ ИИ из
+            // параллельного потока) могли ещё не прийти, и `since=` их бы пропустил.
+            current.copy(messages = current.messages + msg)
+        }
     }
 
     /** Пометить сообщение недоставленным (обрыв сети) либо снять пометку при повторе. */

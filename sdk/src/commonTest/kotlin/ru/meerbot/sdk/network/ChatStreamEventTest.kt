@@ -1,10 +1,12 @@
 package ru.meerbot.sdk.network
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.meerbot.sdk.state.ChatMode
+import ru.meerbot.sdk.state.MessageButton
 
 /** Отображение сырого SSE в типизированные события. */
 class ChatStreamEventTest {
@@ -197,5 +199,29 @@ class ChatStreamEventTest {
             "{\"messageId\":9,\"text\":\"привет\",\"attachments\":[{\"mediaId\":\"m1\",\"mime\":\"image/png\"}]}",
         )
         assertEquals(ChatStreamEvent.Manager(ManagerMessage(9L, "привет", null)), withAttachments)
+    }
+
+    @Test
+    fun `рассылка бэкенда приложения несёт role system и кнопки`() {
+        val result = event(
+            "manager_message",
+            "{\"messageId\":90,\"role\":\"system\",\"text\":\"Подписка продлена\",\"authorName\":null," +
+                "\"buttons\":[{\"text\":\"Открыть\",\"url\":\"myapp://plan\"}," +
+                "{\"text\":\"Сайт\",\"url\":\"https://example.com/plan\"}]}",
+        ) as ChatStreamEvent.Manager
+
+        assertTrue(result.message.isBroadcast)
+        assertEquals("system", result.message.role)
+        assertEquals(
+            listOf(MessageButton("Открыть", "myapp://plan"), MessageButton("Сайт", "https://example.com/plan")),
+            result.message.buttons,
+        )
+    }
+
+    @Test
+    fun `ответ менеджера без role — не рассылка`() {
+        val result = event("manager_message", "{\"messageId\":9,\"text\":\"да\"}") as ChatStreamEvent.Manager
+        assertFalse(result.message.isBroadcast)
+        assertTrue(result.message.buttons.isEmpty())
     }
 }

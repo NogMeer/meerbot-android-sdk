@@ -3,6 +3,7 @@ package ru.meerbot.sdk.network
 import org.json.JSONObject
 import ru.meerbot.sdk.state.Attachment
 import ru.meerbot.sdk.state.ChatMode
+import ru.meerbot.sdk.state.MessageButton
 
 /**
  * Типизированные события чат-стрима.
@@ -12,7 +13,8 @@ import ru.meerbot.sdk.state.ChatMode
  *   (без event)                 → OpenAI-совместимый чанк {choices:[{delta:{content}}]}
  *   data: [DONE]                → генерация AI завершена (стрим может остаться открытым
  *                                 ради ответов менеджера в режиме pending_escalation)
- *   event: manager_message      → {messageId, role, text, authorName, createdAt}
+ *   event: manager_message      → {messageId, role, text, authorName, createdAt, attachments?,
+ *                                 buttons?}; `role: "system"` — рассылка бэкенда приложения
  *   event: escalation           → {triggered, reason, forumTopicId?}
  *   event: forwarded_to_manager → {mode}
  *   event: heartbeat            → {} каждые 15 с
@@ -102,7 +104,13 @@ sealed class ChatStreamEvent {
                             messageId = json?.optLong("messageId", 0L) ?: 0L,
                             text = text,
                             authorName = json?.optStringOrNull("authorName"),
-                        ).apply { this.attachments = attachments }
+                        ).apply {
+                            this.attachments = attachments
+                            // До рассылок сервер слал всегда `assistant`; незнакомое значение —
+                            // тоже реплика оператора, а не служебное сообщение.
+                            role = if (json?.optStringOrNull("role") == ROLE_SYSTEM) ROLE_SYSTEM else "assistant"
+                            buttons = parseButtons(json?.optJSONArray("buttons"))
+                        }
                     )
                 }
 
@@ -151,4 +159,20 @@ data class ManagerMessage(
      */
     var attachments: List<Attachment> = emptyList()
         internal set
+
+    /**
+     * `assistant` — реплика оператора; `system` — рассылка бэкенда приложения
+     * (`POST /api/v1/mobile/outbound`). В теле класса по той же причине, что [attachments].
+     */
+    var role: String = "assistant"
+        internal set
+
+    /** Кнопки-ссылки (только у рассылки). */
+    var buttons: List<MessageButton> = emptyList()
+        internal set
+
+    /** Рассылка бэкенда приложения — рисуется служебным сообщением, а не репликой оператора. */
+    val isBroadcast: Boolean get() = role == ROLE_SYSTEM
 }
+
+internal const val ROLE_SYSTEM = "system"

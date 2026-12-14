@@ -29,6 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import ru.meerbot.sdk.state.Attachment
 import ru.meerbot.sdk.state.ChatMode
+import ru.meerbot.sdk.state.MessageButton
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -88,6 +89,16 @@ data class HistoryMessage(
      */
     var attachments: List<Attachment> = emptyList()
         internal set
+
+    /**
+     * Кнопки-ссылки строки — только у рассылки бэкенда приложения (`role == "system"`,
+     * `authorKind == "system"`). В теле класса по той же причине, что [attachments].
+     */
+    var buttons: List<MessageButton> = emptyList()
+        internal set
+
+    /** Рассылка бэкенда приложения (`POST /api/v1/mobile/outbound`). */
+    val isBroadcast: Boolean get() = role == ROLE_SYSTEM && authorKind == ROLE_SYSTEM
 }
 
 /**
@@ -592,6 +603,7 @@ class ApiClient internal constructor(
                     clientMessageId = item.optStringOrNull("clientMessageId")?.lowercase()
                 }
                 attachments = parseAttachments(item.optJSONArray("attachments"))
+                buttons = parseButtons(item.optJSONArray("buttons"))
             }
         }
         // Страница, запрошенная до смены человека, курсор нового не двигает. Страница старых

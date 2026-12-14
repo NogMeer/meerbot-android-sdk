@@ -92,6 +92,13 @@ internal object MeerBotCore {
     val unreadCount: StateFlow<Int> = unreadFlow.asStateFlow()
     val incomingMessages: SharedFlow<MeerBotIncoming> = incomingFlow.asSharedFlow()
 
+    /**
+     * Обработчик нажатия кнопки-ссылки в сообщении (`MeerBot.onLinkTap`). `true` — приложение
+     * обработало ссылку само; `false` или `null` — открывает система. Зовётся на главном потоке.
+     */
+    @Volatile
+    var onLinkTap: ((String) -> Boolean)? = null
+
     /** Фоновый опрос (desktop). Только главный поток. */
     private var backgroundJob: Job? = null
 

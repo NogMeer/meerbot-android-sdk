@@ -4,6 +4,26 @@
 [semver](https://semver.org/lang/ru/). До `1.0.0` минорная версия может ломать API
 (см. `docs/mobile-sdk/versioning.md`).
 
+## [0.7.0] — 2026-12-07
+
+### Добавлено
+- **Рассылка от бэкенда приложения.** Сообщение, отправленное вашим бэкендом через
+  `POST /api/v1/mobile/outbound`, приходит событием `manager_message` с `role: "system"` (и
+  строкой истории с `authorKind: "system"`) и рисуется служебным сообщением:
+  `ChatMessage.isBroadcast`, `ManagerMessage.isBroadcast` / `role`, `HistoryMessage.isBroadcast`,
+  `ChatStore.appendBroadcastMessage(...)`. Индикатор «печатает» рассылка не трогает.
+- **Кнопки-ссылки в сообщении:** `MessageButton(text, url)`, поле `buttons` у `ChatMessage`
+  (последний параметр конструктора), `ManagerMessage` и `HistoryMessage` (в теле класса). До
+  трёх кнопок на всю ширину пузыря; кнопка без текста или со ссылкой без схемы пропускается.
+- **`MeerBot.onLinkTap: ((String) -> Boolean)?`** — приложение само обрабатывает нажатие
+  кнопки (например, свою схему `myapp://`). Вернули `false` или обработчик не задан — ссылку
+  открывает система (Android — `ACTION_VIEW`, desktop — браузер); открыть нечем — короткое
+  уведомление «Нет приложения, чтобы открыть ссылку».
+
+### Ограничения
+- Рассылка не входит в `unreadCount` и `incomingMessages`: о ней пользователя уведомляет ваш
+  бэкенд своим пушем, вебхука `manager_reply` на рассылку нет.
+
 ## [0.6.0] — 2026-10-15
 
 SDK целиком переведён на **Kotlin Multiplatform**: один код и один Compose-экран для Android и

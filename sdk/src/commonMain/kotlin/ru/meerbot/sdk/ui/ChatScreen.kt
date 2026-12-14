@@ -45,6 +45,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -67,6 +70,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.meerbot.sdk.state.ChatController
 import ru.meerbot.sdk.state.ChatMessage
+import ru.meerbot.sdk.state.MessageButton
+import ru.meerbot.sdk.internal.MeerBotCore
+import ru.meerbot.sdk.internal.SdkLog
 import ru.meerbot.sdk.state.ChatMode
 import ru.meerbot.sdk.state.OutgoingAttachment
 import ru.meerbot.sdk.state.firstUnreadIndex
@@ -436,7 +442,11 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
     val textColor =
         if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
     val roleDescription = stringResource(
-        if (isUser) Res.string.meerbot_message_from_you else Res.string.meerbot_message_from_bot
+        when {
+            isUser -> Res.string.meerbot_message_from_you
+            message.isBroadcast -> Res.string.meerbot_message_broadcast
+            else -> Res.string.meerbot_message_from_bot
+        }
     )
     val notDelivered = stringResource(Res.string.meerbot_not_delivered)
     val attachmentLabel = stringResource(Res.string.meerbot_attachment_generic)
@@ -458,6 +468,7 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
             append(notDelivered)
         }
     }
+    val hasButtons = message.buttons.isNotEmpty()
 
     Row(
         modifier = Modifier
@@ -472,6 +483,8 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
             Column(
                 modifier = Modifier
                     .widthIn(max = 300.dp)
+                    // С кнопками пузырь во всю допустимую ширину: кнопки тянутся по нему.
+                    .then(if (hasButtons) Modifier.fillMaxWidth() else Modifier)
                     .clip(
                         RoundedCornerShape(
                             topStart = 16.dp,
@@ -518,6 +531,10 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
+                if (hasButtons) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    MessageButtons(message.buttons, accent)
+                }
             }
             if (message.failed) {
                 Text(
@@ -525,6 +542,53 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Кнопки-ссылки сообщения (рассылка бэкенда приложения): до трёх, каждая на всю ширину
+ * пузыря. Нажатие сначала получает хост (`MeerBot.onLinkTap`); не обработал — ссылку открывает
+ * система (`LocalUriHandler`: на Android — `ACTION_VIEW`, на desktop — браузер). Нет
+ * приложения для ссылки — короткое уведомление, а не тихий провал.
+ */
+@Composable
+private fun MessageButtons(buttons: List<MessageButton>, accent: Color) {
+    val uriHandler = LocalUriHandler.current
+    val notify = LocalNotify.current
+    val noHandler = stringResource(Res.string.meerbot_link_no_handler)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        buttons.forEach { button ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .clickable(role = Role.Button, onClickLabel = button.url) {
+                        if (MeerBotCore.onLinkTap?.invoke(button.url) == true) return@clickable
+                        try {
+                            uriHandler.openUri(button.url)
+                        } catch (e: Exception) {
+                            // Android: ActivityNotFoundException; desktop: нет браузера или
+                            // схема не поддержана. Оба — «некому открыть», не сбой SDK.
+                            SdkLog.warn("link_open_failed: ${e.javaClass.simpleName}")
+                            notify(Notice(noHandler, long = false))
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    button.text,
+                    color = accent,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -75,4 +75,30 @@ class AttachmentsTest {
         assertEquals(Attachment.KIND_AUDIO, Attachment.kindFromMime("audio/mpeg"))
         assertEquals(Attachment.KIND_DOCUMENT, Attachment.kindFromMime("application/pdf"))
     }
+
+    @Test
+    fun `кнопки без текста или без схемы пропускаются, лишние обрезаются`() {
+        val buttons = parseButtons(
+            JSONArray(
+                """[
+                  {"text":"","url":"https://a.example"},
+                  {"text":"   ","url":"https://a.example"},
+                  {"text":"Без схемы","url":"example.com"},
+                  {"text":"Без ссылки"},
+                  {"text":"1","url":"https://a.example/1"},
+                  {"text":"2","url":"https://a.example/2"},
+                  {"text":"3","url":"myapp://3"},
+                  {"text":"4","url":"https://a.example/4"}
+                ]"""
+            )
+        )
+        assertEquals(listOf("1", "2", "3"), buttons.map { it.text })
+        assertEquals("myapp://3", buttons[2].url)
+    }
+
+    @Test
+    fun `кнопок нет — пустой список`() {
+        assertTrue(parseButtons(null).isEmpty())
+        assertTrue(parseButtons(JSONArray()).isEmpty())
+    }
 }

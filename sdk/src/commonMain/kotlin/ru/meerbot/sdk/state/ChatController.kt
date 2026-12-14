@@ -571,7 +571,17 @@ class ChatController internal constructor(
                 outcome.serverFinished = true
             }
 
-            is ChatStreamEvent.Manager -> {
+            is ChatStreamEvent.Manager -> if (event.message.isBroadcast) {
+                // Рассылка бэкенда приложения: служебное сообщение. Индикатор «печатает» не
+                // трогаем и ответом на отправку не считаем — это не реакция на сообщение
+                // пользователя.
+                store.appendBroadcastMessage(
+                    content = event.message.text,
+                    serverId = event.message.messageId.takeIf { it > 0L },
+                    attachments = event.message.attachments,
+                    buttons = event.message.buttons,
+                )
+            } else {
                 store.appendOperatorMessage(
                     event.message.text,
                     event.message.authorName,
@@ -907,11 +917,12 @@ class ChatController internal constructor(
                         item.authorName != null -> "manager"
                         else -> "ai"
                     }
-                } else null,
+                } else if (item.isBroadcast) "system" else null,
                 authorName = item.authorName,
                 content = item.content,
                 timestamp = item.createdAtMs,
                 attachments = item.attachments,
+                buttons = item.buttons,
             )
         }
 

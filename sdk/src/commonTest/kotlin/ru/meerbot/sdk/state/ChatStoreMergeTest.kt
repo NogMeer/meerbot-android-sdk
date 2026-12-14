@@ -622,4 +622,37 @@ class ChatStoreMergeTest {
         assertEquals(0L, store.lastServerMessageId)
         assertTrue(store.messages.isEmpty())
     }
+
+    @Test
+    fun `рассылка из потока ложится служебным сообщением и не двоится догоном`() {
+        val store = ChatStore()
+        val button = MessageButton("Открыть", "myapp://plan")
+        store.appendBroadcastMessage("Подписка продлена", serverId = 77L, buttons = listOf(button))
+        // Повторное событие с тем же id (переподключение потока) — игнорируется.
+        store.appendBroadcastMessage("Подписка продлена", serverId = 77L, buttons = listOf(button))
+
+        val added = store.mergeServerMessages(
+            listOf(
+                ChatMessage(
+                    role = "system",
+                    author = "system",
+                    content = "Подписка продлена",
+                    serverId = 77L,
+                    buttons = listOf(button),
+                )
+            )
+        )
+
+        assertEquals(0, added)
+        val message = store.messages.single()
+        assertTrue(message.isBroadcast)
+        assertEquals(77L, message.serverId)
+        assertEquals(listOf(button), message.buttons)
+    }
+
+    @Test
+    fun `рассылка не входящее для счётчика непрочитанных`() {
+        val broadcast = ChatMessage(role = "system", author = "system", content = "x", serverId = 5L)
+        assertFalse(isIncoming(broadcast))
+    }
 }

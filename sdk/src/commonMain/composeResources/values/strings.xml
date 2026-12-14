@@ -57,4 +57,6 @@
     <string name="meerbot_attachment_open_external">Открыть в приложении</string>
     <string name="meerbot_attachment_viewer_close">Закрыть просмотр</string>
     <string name="meerbot_new_messages">Новые сообщения</string>
+    <string name="meerbot_message_broadcast">Сообщение приложения</string>
+    <string name="meerbot_link_no_handler">Нет приложения, чтобы открыть ссылку.</string>
 </resources>

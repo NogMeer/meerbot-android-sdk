@@ -21,6 +21,7 @@ import org.junit.Before
 import org.junit.Test
 import ru.meerbot.sdk.resources.*
 import ru.meerbot.sdk.state.ChatMode
+import ru.meerbot.sdk.state.MessageButton
 import ru.meerbot.sdk.testing.ScriptedDispatcher
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -959,6 +960,29 @@ class ApiClientTest {
         assertEquals("doc.pdf", att.fileName)
         assertEquals("document", att.kind)
         assertEquals(10L, att.size)
+    }
+
+    @Test
+    fun `история несёт рассылку с кнопками`() = runBlocking {
+        server.enqueue(registerResponse())
+        server.enqueue(
+            MockResponse().setBody(
+                """{"messages":[
+                   {"id":5,"role":"system","authorKind":"system","content":"Подписка продлена",
+                    "createdAt":"2026-12-07T10:00:00.000Z",
+                    "buttons":[{"text":"Открыть","url":"myapp://plan"},{"text":"","url":"https://example.com"}]},
+                   {"id":6,"role":"assistant","authorKind":"ai","content":"ок","createdAt":"2026-12-07T10:01:00.000Z"}
+                ],"hasMore":false,"mode":"ai"}"""
+            )
+        )
+
+        val page = client().history()
+
+        val broadcast = page.messages[0]
+        assertTrue(broadcast.isBroadcast)
+        assertEquals(listOf(MessageButton("Открыть", "myapp://plan")), broadcast.buttons)
+        assertTrue(page.messages[1].buttons.isEmpty())
+        assertFalse(page.messages[1].isBroadcast)
     }
 
     // ─── Вложения ─────────────────────────────────────────────────────────────────────────
