@@ -451,6 +451,64 @@ class ChatControllerTest {
     }
 
     @Test
+    fun `подтверждаем только видимую рассылку с серверной отметкой без технических событий и старых строк`() {
+        server.enqueue(register())
+        server.enqueue(MockResponse().setBody(
+            """{"conversationId":31,"unreadCount":1,"firstUnreadMessageId":9,"lastUnreadMessageId":9,
+               "messages":[$joinedRouting,$resumedRouting,
+               {"id":9,"role":"system","authorKind":"system","content":"Новости","isBroadcast":true,"isUnread":true},
+               {"id":10,"role":"system","authorKind":"system","content":"Маркер","isUnread":true},
+               {"id":11,"role":"system","authorKind":"ai","content":"Ошибка","isBroadcast":true,"isUnread":true}],
+               "mode":"ai","hasMore":false}""",
+        ))
+        val controller = controller()
+        main.runSuspending { controller.startLatest(); controller.awaitOpeningHistory() }
+        assertEquals(setOf(9L), controller.readState.value?.unconfirmedIds)
+        assertEquals(setOf(9L), controller.readState.value?.unreadIds)
+        assertEquals(1, controller.readTracker.unreadCount.value)
+        assertEquals(2, server.requestCount)
+        server.takeRequest()
+        assertEquals("2", server.takeRequest().requestUrl?.queryParameter("receipts"))
+        server.enqueue(MockResponse().setBody(
+            """{"conversationId":31,"unreadCount":0,"firstUnreadMessageId":null,"lastUnreadMessageId":null,
+               "receipts":[{"messageId":9,"firstReadAt":"2026-01-01T00:01:00Z"}]}""",
+        ))
+        main.run {
+            controller.markVisibleRead(31, setOf(7, 8, 9, 10, 11))
+            controller.markVisibleRead(31, setOf(9))
+        }
+        runBlocking { withTimeout(5000) { controller.readState.first { it?.unreadCount == 0 } } }
+        main.run { controller.stop() }
+        awaitControllerIdle()
+        assertEquals(3, server.requestCount)
+        val post = server.takeRequest()
+        assertEquals("POST", post.method)
+        assertEquals("/api/v1/mobile/messages/read?receipts=2", post.path)
+        assertEquals("[9]", JSONObject(post.body.readUtf8()).getJSONArray("messageIds").toString())
+        assertEquals(setOf(9L), controller.readState.value?.readIds)
+        assertEquals(0, controller.readTracker.unreadCount.value)
+    }
+
+    @Test
+    fun `повтор SSE рассылки разрешает прочтение один раз и не увеличивает серверный счётчик`() {
+        server.enqueue(register())
+        server.enqueue(receiptPage())
+        val controller = controller()
+        main.runSuspending { controller.startLatest(); controller.awaitOpeningHistory() }
+        val broadcast = """{"messageId":10,"role":"system","author":"system","text":"Акция","isBroadcast":true}"""
+        val event = "event: manager_message\ndata: $broadcast\n\n"
+        server.enqueue(sse(metaFrame.replace(":3,", ":31,") + event + event + "data: [DONE]\n\n"))
+        server.enqueue(receiptDelta())
+        main.run { controller.send("Запрос") }
+        await(controller) { state -> state.messages.any { it.serverId == 10L } && !state.sending }
+        main.run { controller.stop() }
+        awaitControllerIdle()
+        assertEquals(1, controller.store.messages.count { it.serverId == 10L })
+        assertEquals(setOf(9L, 10L), controller.readState.value?.unconfirmedIds)
+        assertEquals(6, controller.readState.value?.unreadCount)
+    }
+
+    @Test
     fun `повторный показ и поздняя история не отзывают подтверждение прочтения`() {
         val dispatcher = ScriptedDispatcher().also { server.dispatcher = it }
         dispatcher.historyFallback = { receiptPage() }
@@ -468,7 +526,7 @@ class ChatControllerTest {
             }
             val post = dispatcher.awaitHistory()
             assertEquals("POST", post.method)
-            assertEquals("/api/v1/mobile/messages/read", post.path)
+            assertEquals("/api/v1/mobile/messages/read?receipts=2", post.path)
             val json = JSONObject(post.body.readUtf8())
             assertEquals(31L, json.getLong("conversationId"))
             assertEquals("[9]", json.getJSONArray("messageIds").toString())
@@ -524,11 +582,11 @@ class ChatControllerTest {
         main.run { controller.startLatest() }
         await(controller) { it.ready }
         assertEquals("/api/v1/mobile/register", server.takeRequest().path)
-        assertEquals("/api/v1/mobile/messages?receipts=1&limit=30", server.takeRequest().path)
+        assertEquals("/api/v1/mobile/messages?receipts=2&limit=30", server.takeRequest().path)
         server.enqueue(history(messages = (1L..30L).joinToString(",") { row(it) }))
         main.run { controller.loadOlder() }
         await(controller) { it.messages.size == 60 && !it.loadingOlder }
-        assertEquals("/api/v1/mobile/messages?receipts=1&limit=30&before=31", server.takeRequest().path)
+        assertEquals("/api/v1/mobile/messages?receipts=2&limit=30&before=31", server.takeRequest().path)
         main.run {
             controller.store.appendUserMessage("черновик")
             controller.stop()

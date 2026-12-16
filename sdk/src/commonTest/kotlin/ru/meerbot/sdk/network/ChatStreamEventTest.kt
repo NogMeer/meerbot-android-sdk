@@ -219,6 +219,17 @@ class ChatStreamEventTest {
     }
 
     @Test
+    fun `для подтверждения SSE нужны роль и автор рассылки и явный флаг без события маршрутизации`() {
+        val body = """{"messageId":90,"role":"system","author":"system","text":"Новости","isBroadcast":true}"""
+        fun eligible(json: String) = (event("manager_message", json) as ChatStreamEvent.Manager).message.receiptBroadcast
+        assertTrue(eligible(body))
+        assertFalse(eligible(body.replace("true", "false")))
+        assertFalse(eligible(body.replaceFirst("system", "assistant")))
+        assertFalse(eligible(body.replace(""""author":"system"""", """"author":"manager"""")))
+        assertFalse(eligible(body.replace("true", """true,"routingEvent":"ai_resumed"""")))
+    }
+
+    @Test
     fun `ответ менеджера без role — не рассылка`() {
         val result = event("manager_message", "{\"messageId\":9,\"text\":\"да\"}") as ChatStreamEvent.Manager
         assertFalse(result.message.isBroadcast)
