@@ -27,7 +27,7 @@ fun VisibleChatReceipts(controller: ChatController, list: LazyListState) {
     val eligible = remember(state.messages, unread) {
         state.messages.mapNotNull { row ->
             val id = row.serverId ?: return@mapNotNull null
-            if (row.supportsInteractions && id in unread && row.role == "assistant") row.id to id else null
+            if (row.canReceiveReceipt && id in unread) row.id to id else null
         }.toMap()
     }
     val visible by remember(list, eligible) {

@@ -114,6 +114,7 @@ data class HistoryMessage(
     var buttons: List<MessageButton> = emptyList()
         internal set
 
+    internal var receiptBroadcast: Boolean = false
     var routingEvent: RoutingEvent? = null
         internal set
 
@@ -616,7 +617,7 @@ class ApiClient internal constructor(
         val initialConversation = conversationId
         val url = (config.baseUrl.trimEnd('/') + "/api/v1/mobile/messages").toHttpUrl()
             .newBuilder()
-            .addQueryParameter("receipts", "1")
+            .addQueryParameter("receipts", "2")
             .addQueryParameter("limit", limit.toString())
             .apply { if (since != null) addQueryParameter("since", since.toString()) }
             .apply { if (before != null) addQueryParameter("before", before.toString()) }
@@ -659,6 +660,7 @@ class ApiClient internal constructor(
                     clientIdsSupported = true
                     clientMessageId = item.optStringOrNull("clientMessageId")?.lowercase()
                 }
+                receiptBroadcast = isBroadcast && item.opt("isBroadcast") == true
                 isUnread = item.opt("isUnread") as? Boolean
                 visitorFirstReadAt = item.optStringOrNull("visitorFirstReadAt")
                 replyTo = item.readQuote()
@@ -716,7 +718,7 @@ class ApiClient internal constructor(
         val body = JSONObject().put("conversationId", thread).put("messageIds", JSONArray(ids))
         val response = executeAuthorizedJson { token ->
             if (epoch != currentGeneration() || conversationId != thread) throw MeerBotError.Cancelled
-            newRequest("/api/v1/mobile/messages/read")
+            newRequest("/api/v1/mobile/messages/read?receipts=2")
                 .post(body.toString().toRequestBody(JSON))
                 .header("Authorization", "Bearer $token")
                 .build()

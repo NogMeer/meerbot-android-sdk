@@ -214,8 +214,12 @@ fun ChatScreen(
     // Отметка прочитанного на момент открытия экрана: от неё — первое непрочитанное и
     // разделитель «Новые сообщения». Фиксирована на время показа (см. ReadTracker.openAnchor).
     val unreadAnchor by controller.unreadAnchor.collectAsState()
-    val firstUnreadId = remember(state.messages, unreadAnchor) {
-        firstUnreadIndex(state.messages, unreadAnchor).takeIf { it >= 0 }?.let { state.messages[it].id }
+    val receipts by controller.readState.collectAsState()
+    val openingReceipts = remember(receipts?.conversationId) { receipts }
+    val firstUnreadId = remember(state.messages, unreadAnchor, openingReceipts) {
+        if (openingReceipts != null) {
+            openingReceipts.firstUnreadMessageId?.let { id -> state.messages.firstOrNull { it.serverId == id }?.id }
+        } else firstUnreadIndex(state.messages, unreadAnchor).takeIf { it >= 0 }?.let { state.messages[it].id }
     }
 
     // Экран открылся на первом непрочитанном, а не внизу: новое сообщение не уводит читающего
@@ -241,7 +245,11 @@ fun ChatScreen(
             // Без анимации — экран должен ОТКРЫТЬСЯ на месте, а не доехать туда. Место — первое
             // непрочитанное входящее (если оно есть), иначе последнее сообщение. Отметка берётся
             // из контроллера, а не из композиции: `start()` ставит её прямо перед этим кадром.
-            val target = initialScrollIndex(state.messages, controller.unreadAnchor.value)
+            val summary = controller.readState.value
+            val target = if (summary == null) initialScrollIndex(state.messages, controller.unreadAnchor.value)
+            else summary.firstUnreadMessageId?.let { id ->
+                state.messages.indexOfFirst { it.serverId == id }.takeIf { it >= 0 }
+            } ?: lastIndex
             holdUnreadPosition = target < lastIndex
             listState.scrollToItem(target)
         }

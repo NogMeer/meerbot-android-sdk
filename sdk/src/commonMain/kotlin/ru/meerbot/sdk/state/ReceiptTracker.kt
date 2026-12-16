@@ -69,7 +69,7 @@ internal class ReceiptTracker(
             }
         }
         for (item in page.messages) {
-            if (item.role != "assistant") continue
+            if (item.role != "assistant" && !item.receiptBroadcast) continue
             if (item.visitorFirstReadAt != null) {
                 unconfirmed -= item.id
                 read += item.id
@@ -94,6 +94,14 @@ internal class ReceiptTracker(
         }
         snapshot.value = current
         tracker.serverCount(current.unreadCount)
+    }
+
+    /** SSE не меняет счётчик сервера. Ждём видимости, как для строки из истории. */
+    fun outbound(id: Long) {
+        val current = snapshot.value ?: return
+        if (current.conversationId == null || current.conversationId != client.conversationId ||
+            id !in 1L..Int.MAX_VALUE.toLong() || id in read || !unconfirmed.add(id)) return
+        snapshot.value = current.copy(unconfirmedIds = unconfirmed.toSet())
     }
 
     fun enqueue(thread: Long, ids: Set<Long>) {

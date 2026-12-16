@@ -54,7 +54,7 @@ class ChatController internal constructor(
     fun markVisibleRead(conversationId: Long, ids: Set<Long>) {
         if (!isScreenVisible) return
         receipts.enqueue(conversationId, store.messages.mapNotNull { row ->
-            row.serverId?.takeIf { it in ids && row.supportsInteractions && row.role == "assistant" }
+            row.serverId?.takeIf { it in ids && row.canReceiveReceipt }
         }.toSet())
     }
 
@@ -805,6 +805,7 @@ class ChatController internal constructor(
                 // Рассылка бэкенда приложения: служебное сообщение. Индикатор «печатает» не
                 // трогаем и ответом на отправку не считаем — это не реакция на сообщение
                 // пользователя.
+                if (event.message.receiptBroadcast) receipts.outbound(event.message.messageId)
                 store.appendBroadcastMessage(
                     content = event.message.text,
                     serverId = event.message.messageId.takeIf { it > 0L },

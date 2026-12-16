@@ -62,6 +62,9 @@ data class ChatMessage(
     val supportsInteractions: Boolean get() = routingEvent == null && (serverId ?: 0) > 0 && !failed && !streaming &&
         (role == "user" || role == "assistant" || isBroadcast)
 
+    // Для рассылок дополнительно требуется ID из подтверждённого сервером набора unconfirmedIds.
+    internal val canReceiveReceipt: Boolean get() = supportsInteractions && (role == "assistant" || isBroadcast)
+
     /** Короткая локальная копия до прихода серверной цитаты. Не разрезаем суррогатные пары. */
     fun quote(): MessageQuote? {
         val source = serverId?.takeIf { supportsInteractions } ?: return null

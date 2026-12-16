@@ -128,6 +128,8 @@ sealed class ChatStreamEvent {
                             // До рассылок сервер слал всегда `assistant`; незнакомое значение —
                             // тоже реплика оператора, а не служебное сообщение.
                             role = if (json?.optStringOrNull("role") == ROLE_SYSTEM) ROLE_SYSTEM else "assistant"
+                            receiptBroadcast = isBroadcast && json?.opt("author") == ROLE_SYSTEM &&
+                                json.opt("isBroadcast") == true && json.isNull("routingEvent")
                             buttons = parseButtons(json?.optJSONArray("buttons"))
                         }
                     )
@@ -199,6 +201,7 @@ data class ManagerMessage(
 
     /** Рассылка бэкенда приложения — рисуется служебным сообщением, а не репликой оператора. */
     val isBroadcast: Boolean get() = role == ROLE_SYSTEM
+    internal var receiptBroadcast = false
 }
 
 internal const val ROLE_SYSTEM = "system"

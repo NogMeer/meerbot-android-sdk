@@ -8,7 +8,7 @@
 
 Уведомления о смене собеседника доступны как `ChatMessage.routingEvent`. В собственном интерфейсе используйте `RoutingEvent.ManagerJoined` и `RoutingEvent.AiResumed` для локализации. SDK объединяет историю и SSE по серверному ID. У таких строк нет действий, они не увеличивают счётчик непрочитанного.
 
-**Статус:** `0.12.0` — Kotlin Multiplatform: таргеты `android` и `desktop` (JVM, Windows).
+**Статус:** `0.13.0` — Kotlin Multiplatform: таргеты `android` и `desktop` (JVM, Windows).
 Работает на собственном канале платформы (`mobile_app`): один ключ, свои эндпоинты, свой
 диалог на устройство; выход и смена пользователя отвязывают устройство. Не сделано: Play
 Integrity, cert pinning. См. [Границы](#границы-текущей-версии).
@@ -59,17 +59,17 @@ Integrity, cert pinning. См. [Границы](#границы-текущей-�
 ```kotlin
 // Android-приложение
 dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-android:0.12.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-android:0.13.0")
 }
 
 // Desktop (Compose Multiplatform, jvm)
 dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-desktop:0.12.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk-desktop:0.13.0")
 }
 
 // KMP-проект с обоими таргетами — корневой модуль в commonMain, вариант выберет Gradle
 commonMain.dependencies {
-    implementation("com.github.NogMeer.meerbot-android-sdk:sdk:0.12.0")
+    implementation("com.github.NogMeer.meerbot-android-sdk:sdk:0.13.0")
 }
 ```
 
@@ -287,7 +287,12 @@ MeerBot.handlePush(remoteMessage.data)   // ключ conversationId — из con
   позиционирования списка с ключами `ChatMessage.id`. Для другого UI передавайте `markVisibleRead`
   только завершённые ответы, видимые непрерывно 500 мс не менее чем на половину меньшей высоты
   строки и экрана, в активном окне. Снимок `readState` включает границы непрочитанных и подтверждённые ID.
-- `GET messages?receipts=1 -> readState -> видимость -> очередь ID -> POST messages/read -> readState`.
+
+Для ответов и рассылок нужен сервер с поддержкой `receipts=2` в истории и подтверждениях.
+Рассылка требует `role=system`, автора `system`, признака `isBroadcast=true` и отсутствия `routingEvent`.
+Стандартный экран подтверждает видимые строки через 500 мс. Загрузка истории не считается просмотром.
+
+- `GET messages?receipts=2 -> readState -> видимость -> очередь ID -> POST messages/read?receipts=2 -> readState`.
   Отправка порциями до 50 ID. При сбое очередь повторяется со следующей историей того же диалога.
   Смена пользователя очищает очередь. Первое включение не начисляет старые ответы в счётчик.
 - `MeerBot.incomingMessages: SharedFlow<MeerBotIncoming>` — новый ответ, пришедший при
@@ -442,8 +447,8 @@ demo/                               демо-приложение Android (ан�
 JitPack.
 
 ```bash
-scripts/release-android-sdk-mirror.sh 0.12.0 --dry-run   # ручной аналог публикации, только проверки
-scripts/release-android-sdk.sh 0.12.0                    # собрать артефакт локально в sdk/build/repo
+scripts/release-android-sdk-mirror.sh 0.13.0 --dry-run   # ручной аналог публикации, только проверки
+scripts/release-android-sdk.sh 0.13.0                    # собрать артефакт локально в sdk/build/repo
 ```
 
 > ⚠️ `scripts/release-android-sdk.sh` до 0.5.0 публиковал единственную публикацию
