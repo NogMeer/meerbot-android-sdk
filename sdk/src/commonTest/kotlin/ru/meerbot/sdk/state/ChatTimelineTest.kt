@@ -80,6 +80,53 @@ class ChatTimelineTest {
         assertNull(repeated.liveJoin)
     }
 
+    private val noticeTexts = listOf(
+        "Разговор с менеджером завершён — снова на связи AI-ассистент. Если появятся вопросы, пишите.",
+        "Менеджер давно не отвечал — снова на связи AI-ассистент. Если нужен человек, напишите «позови человека».",
+    )
+
+    @Test
+    fun legacyBotReturnNoticeBecomesASinglePill() {
+        for (text in noticeTexts) {
+            val notice = bot.copy(id = "n", content = "  $text\n", serverId = 9)
+            // После менеджера — плашка вместо пузыря; строка остаётся (ключ и индекс те же).
+            val timeline = ChatTimeline(listOf(human, notice, user, bot), ChatMode.Ai, false)
+            assertEquals(listOf(Manager, "b", Bot, "c", "a"), flat(timeline))
+            assertEquals(listOf("b", "n", "c", "a"), timeline.rows.map { it.message.id })
+            assertEquals(false, timeline.rows[1].showsMessage)
+            // Поток пометил его безымянным менеджером — всё равно служебный ответ.
+            assertEquals(listOf(Manager, "b", Bot), rows(listOf(human, notice.copy(author = "manager")), ChatMode.Ai))
+            // Менеджера перед ним не было — ни плашки, ни пузыря.
+            assertEquals(listOf("c"), rows(listOf(user, notice), ChatMode.Ai))
+            assertEquals(emptyList<Any>(), rows(listOf(notice.copy(author = "manager")), ChatMode.Ai))
+            // Начало страницы неизвестно — текст сам говорит о смене.
+            assertEquals(listOf(Bot), rows(listOf(notice), ChatMode.Ai, hasOlder = true))
+            // Похожие, но не служебные сообщения остаются пузырями.
+            val file = Attachment("file", "document", "text/plain", "logs.txt", 10)
+            assertEquals(listOf(Manager, "b", Bot, "n"), rows(listOf(human, notice.copy(attachments = listOf(file))), ChatMode.Ai))
+            assertEquals(listOf("c", "d", "a"), rows(listOf(
+                user.copy(content = text), system.copy(content = text), bot.copy(content = "$text Ещё вопрос?"),
+            ), ChatMode.Ai))
+            assertEquals(listOf(Manager, "b"), rows(listOf(human.copy(content = text)), ChatMode.Human))
+            assertEquals(listOf(Manager, "b", Bot, "n"), rows(listOf(human, notice.copy(streaming = true)), ChatMode.Ai))
+        }
+    }
+
+    @Test
+    fun botReturnNoticeAndServerMarkerShowOneSwitch() {
+        val joined = marker("m1", RoutingEvent.ManagerJoined)
+        val resumed = marker("m2", RoutingEvent.AiResumed)
+        for (text in noticeTexts) {
+            val notice = bot.copy(id = "n", content = text)
+            // Маркер до или после служебного ответа — одна плашка.
+            assertEquals(listOf(Manager, "b", Bot, "a"), rows(listOf(joined, human, resumed, notice, bot), ChatMode.Ai))
+            assertEquals(listOf(Manager, "b", Bot, "a"), rows(listOf(joined, human, notice, resumed, bot), ChatMode.Ai))
+            // Старый служебный ответ без маркера в ленте с маркерами — тоже плашка, но только после менеджера.
+            assertEquals(listOf("b", Bot, "c", Manager), rows(listOf(human, notice, user, joined), ChatMode.Human))
+            assertEquals(listOf("c", Manager), rows(listOf(user, notice, joined), ChatMode.Human))
+        }
+    }
+
     @Test
     fun deliveryMarkFollowsServerConfirmationAndRead() {
         assertEquals(DeliveryMark.Sending, user.deliveryMark)

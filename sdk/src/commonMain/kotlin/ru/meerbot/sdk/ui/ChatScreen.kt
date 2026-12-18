@@ -21,7 +21,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -276,6 +278,22 @@ fun ChatScreen(
         }
     }
 
+    // Плашка в конце ленты без нового сообщения (сменился режим): доезжаем до неё, только если
+    // человек и так стоял внизу. «Внизу» берётся из прошлой раскладки — в композиции, до того
+    // как плашка удлинила последнюю строку; чтение без подписки, чтобы прокрутка не дёргала
+    // перекомпоновку экрана. Программная прокрутка клавиатуру не прячет (см. dismissKeyboardOnScroll).
+    val tail = timeline.rows.lastOrNull()?.let { it.message.id to it.after }
+    val wasAtBottom = remember(tail) { Snapshot.withoutReadObservation { !listState.canScrollForward } }
+    LaunchedEffect(tail) {
+        if (!didInitialScroll || !wasAtBottom || holdUnreadPosition || tail?.second.isNullOrEmpty()) return@LaunchedEffect
+        withFrameNanos { } // раскладка с плашкой
+        val info = listState.layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull() ?: return@LaunchedEffect
+        if (last.index != info.totalItemsCount - 1) return@LaunchedEffect
+        val overflow = last.offset + last.size - (info.viewportEndOffset - info.afterContentPadding)
+        if (overflow > 0) listState.animateScrollBy(overflow.toFloat())
+    }
+
     // Подгрузка старых: верх ленты (первые [OLDER_PREFETCH_ITEMS] строк) в зоне видимости.
     // Позицию при вставке сверху держит сам LazyColumn — строки с ключами, первая видимая
     // остаётся на месте. Эффект перезапускается по окончании загрузки: если лента всё ещё
@@ -377,6 +395,11 @@ fun ChatScreen(
                             row.before.forEach { SpeakerNoticePill(it) }
                             if (row.showsMessage) MessageBubble(controller = controller, message = message, accent = accent)
                             row.after.forEach { SpeakerNoticePill(it) }
+                            // Скрытый служебный ответ без плашки: строка нулевой высоты никогда не
+                            // попала бы в видимые, и непрочитанный ответ висел бы в счётчике вечно.
+                            if (!row.showsMessage && row.before.isEmpty() && row.after.isEmpty() && message.canReceiveReceipt) {
+                                Spacer(Modifier.height(1.dp))
+                            }
                         }
                     }
                 }

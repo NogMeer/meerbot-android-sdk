@@ -54,12 +54,32 @@ internal class ChatTimeline(
 
     init {
         if (messages.any { it.routingEvent != null }) {
+            // [last] — последняя плашка (повтор той же смены подряд не рисуем), [speaker] — кто
+            // отвечал последним: служебный ответ «снова бот» без менеджера перед ним — не смена.
             var last: SpeakerNotice? = null
+            var speaker = if (hasOlder) null else SpeakerNotice.Bot
             rows = messages.map { message ->
-                val kind = message.routingEvent?.notice ?: return@map TimelineRow(message)
-                val repeated = kind == last
-                last = kind
-                TimelineRow(message, before = if (repeated) emptyList() else listOf(kind), showsMessage = false)
+                val kind = message.routingEvent?.notice
+                when {
+                    kind != null -> {
+                        val repeated = kind == last
+                        last = kind
+                        speaker = kind
+                        TimelineRow(message, before = if (repeated) emptyList() else listOf(kind), showsMessage = false)
+                    }
+                    message.isBotReturnNotice -> {
+                        val shown = speaker != SpeakerNotice.Bot && last != SpeakerNotice.Bot
+                        last = SpeakerNotice.Bot
+                        speaker = SpeakerNotice.Bot
+                        TimelineRow(message, before = if (shown) listOf(SpeakerNotice.Bot) else emptyList(), showsMessage = false)
+                    }
+                    else -> {
+                        if (message.role == "assistant" && !message.isEmptyPlaceholder) {
+                            speaker = if (message.author == "manager") SpeakerNotice.Manager else SpeakerNotice.Bot
+                        }
+                        TimelineRow(message)
+                    }
+                }
             }
             liveJoin = null
         } else {
@@ -76,10 +96,17 @@ internal class ChatTimeline(
                 }
             }
             if (messages.isNotEmpty()) restoreJoin(null, before[0])
+            val hidden = BooleanArray(messages.size)
             messages.forEachIndexed { index, message ->
                 // Заготовка стрима вне режима ИИ — не ответ бота и не смена собеседника.
                 if (message.isEmptyPlaceholder && mode != ChatMode.Ai) return@forEachIndexed
-                if (message.role == "assistant") {
+                if (message.isBotReturnNotice) {
+                    // Служебный ответ сервера — сама смена: пузырь не рисуем, плашку — только
+                    // если перед ним был менеджер (или начало страницы неизвестно).
+                    hidden[index] = true
+                    if (previous != SpeakerNotice.Bot) before[index].add(SpeakerNotice.Bot)
+                    previous = SpeakerNotice.Bot
+                } else if (message.role == "assistant") {
                     val current = if (message.author == "manager") SpeakerNotice.Manager else SpeakerNotice.Bot
                     if (previous != null && previous != current) before[index].add(current)
                     previous = current
@@ -97,7 +124,7 @@ internal class ChatTimeline(
             }
             // Живая плашка — под последним показанным сообщением; ленты нет — некуда.
             if (tail != null && lastShown >= 0) after[lastShown].add(tail)
-            rows = messages.mapIndexed { index, message -> TimelineRow(message, before[index], true, after[index]) }
+            rows = messages.mapIndexed { index, message -> TimelineRow(message, before[index], !hidden[index], after[index]) }
         }
     }
 }
@@ -110,3 +137,18 @@ private val RoutingEvent.notice: SpeakerNotice
 
 private val ChatMessage.isEmptyPlaceholder: Boolean
     get() = role == "assistant" && streaming && content.isEmpty() && attachments.isEmpty() && buttons.isEmpty()
+
+/**
+ * Служебные ответы мобильного API о возврате к ИИ (`/close` менеджера и таймаут молчания). В
+ * истории это обычные ответы, поток может пометить их безымянным менеджером. Распознаём только
+ * два полных текста без вложений и кнопок — любое другое сообщение остаётся пузырём.
+ */
+internal val ChatMessage.isBotReturnNotice: Boolean
+    get() = role == "assistant" && authorName == null && !streaming && !failed &&
+        attachments.isEmpty() && buttons.isEmpty() && content.trim() in BOT_RETURN_NOTICES
+
+private val BOT_RETURN_NOTICES = setOf(
+    "Разговор с менеджером завершён — снова на связи AI-ассистент. Если появятся вопросы, пишите.",
+    // Пишет и нынешний сервер: src/server/lib/conversations/client-no-reply.ts, MOBILE_NOTICE.
+    "Менеджер давно не отвечал — снова на связи AI-ассистент. Если нужен человек, напишите «позови человека».",
+)
