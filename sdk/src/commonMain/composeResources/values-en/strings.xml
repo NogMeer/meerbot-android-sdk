@@ -55,4 +55,11 @@
     <string name="meerbot_link_no_handler">No app can open this link.</string>
     <string name="meerbot_rate">Rate this reply</string>
     <string name="meerbot_rated">Your rating — %1$s</string>
+
+    <!-- Плашки смены собеседника и статус своего сообщения -->
+    <string name="meerbot_notice_manager">A manager has joined</string>
+    <string name="meerbot_notice_bot">The bot is back</string>
+    <string name="meerbot_status_sending">Sending</string>
+    <string name="meerbot_status_delivered">Delivered</string>
+    <string name="meerbot_status_read">Read</string>
 </resources>

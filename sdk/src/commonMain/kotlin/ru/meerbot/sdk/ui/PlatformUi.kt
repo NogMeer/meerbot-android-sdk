@@ -88,6 +88,13 @@ internal expect val sendOnShiftEnter: Boolean
 internal expect fun animationsDisabled(): Boolean
 
 /**
+ * Формат времени у сообщений. Android берёт системную настройку 12/24 ч, desktop — короткий
+ * формат локали. `DateFormat` не потокобезопасен: только из композиции, на главном потоке.
+ */
+@Composable
+internal expect fun rememberTimeFormat(): java.text.DateFormat
+
+/**
  * Безопасное имя временного файла из имени вложения: без каталогов (`/` и `\`), без символов,
  * запрещённых в именах Windows, и без `.`/`..`. Имя приходит с сервера — собрать из него путь
  * за пределы временного каталога нельзя.

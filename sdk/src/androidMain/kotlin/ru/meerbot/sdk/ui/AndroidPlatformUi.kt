@@ -136,3 +136,10 @@ internal actual fun animationsDisabled(): Boolean {
 }
 
 internal actual val sendOnShiftEnter: Boolean = false
+
+@Composable
+internal actual fun rememberTimeFormat(): java.text.DateFormat {
+    val context = LocalContext.current
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    return remember(context, configuration) { android.text.format.DateFormat.getTimeFormat(context) }
+}

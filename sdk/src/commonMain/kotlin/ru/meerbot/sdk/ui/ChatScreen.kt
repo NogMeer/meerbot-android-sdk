@@ -18,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -48,6 +49,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -74,6 +81,10 @@ import ru.meerbot.sdk.internal.MeerBotCore
 import ru.meerbot.sdk.internal.SdkLog
 import ru.meerbot.sdk.state.ChatMode
 import ru.meerbot.sdk.state.OutgoingAttachment
+import ru.meerbot.sdk.state.ChatTimeline
+import ru.meerbot.sdk.state.DeliveryMark
+import ru.meerbot.sdk.state.SpeakerNotice
+import ru.meerbot.sdk.state.deliveryMark
 import ru.meerbot.sdk.state.firstUnreadIndex
 import ru.meerbot.sdk.state.initialScrollIndex
 
@@ -222,6 +233,16 @@ fun ChatScreen(
         } else firstUnreadIndex(state.messages, unreadAnchor).takeIf { it >= 0 }?.let { state.messages[it].id }
     }
 
+    // Плашки смены собеседника. Переход в `human`, замеченный открытым экраном, помним: менеджер
+    // может вернуть диалог боту, не написав ни слова, и по ленте такую смену не восстановить.
+    var observedJoin by remember(controller) { mutableStateOf<ChatTimeline.Join?>(null) }
+    val timeline = remember(state.messages, state.mode, state.hasOlder, observedJoin) {
+        ChatTimeline(state.messages, state.mode, state.hasOlder, observedJoin)
+    }
+    LaunchedEffect(state.mode) {
+        if (state.mode != ChatMode.Ai) observedJoin = timeline.liveJoin
+    }
+
     // Экран открылся на первом непрочитанном, а не внизу: новое сообщение не уводит читающего
     // вниз, пока он сам не докрутит до конца или не напишет.
     var holdUnreadPosition by remember { mutableStateOf(false) }
@@ -345,25 +366,17 @@ fun ChatScreen(
                         },
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
-                    items(state.messages, key = { it.id }) { message ->
-                        // Разделитель — внутри строки сообщения, а не отдельной строкой списка:
-                        // лишняя строка сдвигала бы индексы, к которым привязаны доскролл и
-                        // сдвиг под клавиатуру.
+                    items(timeline.rows, key = { it.message.id }) { row ->
+                        val message = row.message
+                        // Разделитель и плашки смены собеседника — внутри строки сообщения, а не
+                        // отдельными строками списка: лишняя строка сдвигала бы индексы, к которым
+                        // привязаны доскролл и сдвиг под клавиатуру. Серверный маркер смены
+                        // рисуется только плашкой ([ChatTimeline]), его повтор — пустой строкой.
                         Column {
                             if (message.id == firstUnreadId) NewMessagesDivider(accent = accent)
-                            if (message.routingEvent != null) {
-                                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        message.content,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                            } else {
-                                MessageBubble(controller = controller, message = message, accent = accent)
-                            }
+                            row.before.forEach { SpeakerNoticePill(it) }
+                            if (row.showsMessage) MessageBubble(controller = controller, message = message, accent = accent)
+                            row.after.forEach { SpeakerNoticePill(it) }
                         }
                     }
                 }
@@ -524,14 +537,6 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                     .background(bubbleColor)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                if (message.author == "manager" && message.authorName != null) {
-                    Text(
-                        message.authorName,
-                        color = textColor.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
                 message.replyTo?.let { quote ->
                     Text(
                         quote.text.ifEmpty { attachmentLabel },
@@ -575,6 +580,11 @@ private fun MessageBubble(controller: ChatController, message: ChatMessage, acce
                         message.reaction?.let { Text(it, color = textColor) }
                         message.managerReaction?.let { Text(it, color = textColor) }
                     }
+                }
+                // Время — у своих сообщений и ответов поддержки; у своих ещё и отметка доставки.
+                // У пишущегося ответа времени нет: оно появится вместе с готовым текстом.
+                if (isUser || (message.role == "assistant" && !message.streaming)) {
+                    MessageFooter(message = message, color = textColor.copy(alpha = 0.65f))
                 }
                 if (hasButtons) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -685,6 +695,92 @@ private fun Rating(controller: ChatController, messageId: Long, button: MessageB
             }
         }
     }
+}
+
+/** Плашка смены собеседника: «Менеджер подключён» / «Снова на связи бот». */
+@Composable
+private fun SpeakerNoticePill(kind: SpeakerNotice) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Text(
+            stringResource(
+                when (kind) {
+                    SpeakerNotice.Manager -> Res.string.meerbot_notice_manager
+                    SpeakerNotice.Bot -> Res.string.meerbot_notice_bot
+                }
+            ),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/**
+ * Низ пузыря справа: время и у своего сообщения отметка — часы (ещё отправляется), ✓
+ * (доставлено), ✓✓ (прочитано поддержкой). Для чтения вслух — один узел «время, статус»: он
+ * отдельный от пузыря, чтобы статус не терялся внутри длинного текста сообщения.
+ */
+@Composable
+private fun ColumnScope.MessageFooter(message: ChatMessage, color: Color) {
+    val format = rememberTimeFormat()
+    val time = remember(message.timestamp, format) { format.format(java.util.Date(message.timestamp)) }
+    val mark = message.deliveryMark
+    val status = mark?.let {
+        stringResource(
+            when (it) {
+                DeliveryMark.Sending -> Res.string.meerbot_status_sending
+                DeliveryMark.Delivered -> Res.string.meerbot_status_delivered
+                DeliveryMark.Read -> Res.string.meerbot_status_read
+            }
+        )
+    }
+    val description = if (status == null) time else "$time, $status"
+    Row(
+        modifier = Modifier
+            .align(Alignment.End)
+            .padding(top = 2.dp)
+            .semantics(mergeDescendants = true) {}
+            .clearAndSetSemantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(time, color = color, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 12.sp))
+        if (mark != null) MessageStatusMark(mark, color)
+    }
+}
+
+/**
+ * Отметка доставки, нарисованная Canvas-ом по Figma: глиф ✓ из шрифта брался бы из запасного
+ * шрифта и плавал по ширине между устройствами. Галочка — ломаная в рамке 9×8 dp, ✓✓ — две
+ * такие со сдвигом второй на 4 dp (рамка 13×8, внахлёст), часы — круг 9 dp и две стрелки.
+ */
+@Composable
+internal fun MessageStatusMark(mark: DeliveryMark, color: Color, modifier: Modifier = Modifier) {
+    when (mark) {
+        DeliveryMark.Sending -> Canvas(modifier.size(9.dp)) {
+            val stroke = 1.dp.toPx()
+            val radius = size.minDimension / 2 - stroke / 2
+            drawCircle(color, radius = radius, style = Stroke(width = stroke))
+            drawLine(color, center, Offset(center.x, center.y - radius * 0.6f), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(color, center, Offset(center.x + radius * 0.45f, center.y), strokeWidth = stroke, cap = StrokeCap.Round)
+        }
+        DeliveryMark.Delivered -> Canvas(modifier.size(9.dp, 8.dp)) { drawCheck(color, 0f) }
+        DeliveryMark.Read -> Canvas(modifier.size(13.dp, 8.dp)) {
+            drawCheck(color, 0f)
+            drawCheck(color, 4.dp.toPx())
+        }
+    }
+}
+
+private fun DrawScope.drawCheck(color: Color, dx: Float) {
+    val path = Path().apply {
+        moveTo(dx, 4.5.dp.toPx())
+        lineTo(dx + 3.dp.toPx(), 7.5.dp.toPx())
+        lineTo(dx + 9.dp.toPx(), 0.5.dp.toPx())
+    }
+    drawPath(path, color, style = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
 /** «Новые сообщения» над первым непрочитанным входящим. */

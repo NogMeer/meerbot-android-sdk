@@ -186,6 +186,10 @@ internal actual fun animationsDisabled(): Boolean = false
 internal actual val sendOnShiftEnter: Boolean = true
 
 @Composable
+internal actual fun rememberTimeFormat(): java.text.DateFormat =
+    remember { java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT) }
+
+@Composable
 internal actual fun ChatImage(bytes: ByteArray, bitmap: ImageBitmap, contentDescription: String?, modifier: Modifier) {
     androidx.compose.foundation.Image(bitmap, contentDescription, modifier)
 }

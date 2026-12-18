@@ -61,4 +61,11 @@
     <string name="meerbot_link_no_handler">Нет приложения, чтобы открыть ссылку.</string>
     <string name="meerbot_rate">Оцените ответ</string>
     <string name="meerbot_rated">Ваша оценка — %1$s</string>
+
+    <!-- Плашки смены собеседника и статус своего сообщения -->
+    <string name="meerbot_notice_manager">Менеджер подключён</string>
+    <string name="meerbot_notice_bot">Снова на связи бот</string>
+    <string name="meerbot_status_sending">Отправляется</string>
+    <string name="meerbot_status_delivered">Доставлено</string>
+    <string name="meerbot_status_read">Прочитано</string>
 </resources>
