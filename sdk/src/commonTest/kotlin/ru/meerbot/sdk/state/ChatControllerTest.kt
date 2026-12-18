@@ -645,6 +645,28 @@ class ChatControllerTest {
         assertTrue(path.contains("limit=${ChatController.OLDER_PAGE_LIMIT}"))
     }
 
+    /** Знак из хвоста применяется и к своим сообщениям старой страницы; страница без поля его не снимает. */
+    @Test
+    fun `подгрузка старых получает флаг прочтения поддержкой`() {
+        fun user(id: Long) = """{"id":$id,"role":"user","content":"u$id","createdAt":"2026-08-14T10:00:00.000Z"}"""
+        server.enqueue(register())
+        server.enqueue(MockResponse().setBody(
+            """{"messages":[${row(8)},${user(9)},${row(10)}],"hasMore":true,"mode":"human","supportReadThroughId":9}"""
+        ))
+        val controller = controller(apiClient())
+        main.run { controller.start() }
+        await(controller) { it.ready }
+        assertEquals(9L, controller.state.value.supportReadThroughId)
+        server.enqueue(history(mode = "human", messages = listOf(user(6), row(7)).joinToString(",")))
+
+        main.run { controller.loadOlder() }
+        await(controller) { !it.loadingOlder && it.messages.size == 5 }
+
+        val state = controller.state.value
+        assertEquals(listOf(6L, 9L), state.messages.filter { it.readBySupport }.map { it.serverId })
+        assertEquals(9L, state.supportReadThroughId)
+    }
+
     @Test
     fun `ошибка подгрузки старых видна экрану и не трогает ленту`() {
         val controller = started(messages = listOf(row(8), row(9), row(10)).joinToString(","), hasMore = true)

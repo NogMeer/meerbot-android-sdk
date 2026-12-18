@@ -55,6 +55,13 @@ data class ChatMessage(
     val reaction: String? = null,
     val managerReaction: String? = null,
     val routingEvent: RoutingEvent? = null,
+    /**
+     * Своё сообщение (`role == "user"`) прочитано поддержкой: [serverId] не больше
+     * [ChatState.supportReadThroughId]. Проставляет лента; `false` — не прочитано или сервер
+     * прочтение не сообщает (тогда о доставке говорит только `serverId != null`). Последний
+     * параметр по той же причине, что [serverId].
+     */
+    val readBySupport: Boolean = false,
 ) {
     /** Рассылка бэкенда приложения (`POST /api/v1/mobile/outbound`): служебное сообщение. */
     val isBroadcast: Boolean get() = routingEvent == null && role == "system" && author == "system"
@@ -124,7 +131,21 @@ data class ChatState(
     val loadingOlder: Boolean = false,
     /** Последняя подгрузка старых упала — экран показывает «Повторить», автоповтора нет. */
     val olderFailed: Boolean = false,
+    /**
+     * Водяной знак прочтения поддержкой текущего треда (`supportReadThroughId` истории). Только
+     * растёт: запоздалый ответ опроса не снимает ✓✓. `null` — прочтение неизвестно.
+     */
+    val supportReadThroughId: Long? = null,
 )
+
+/** Флаг выводится из `serverId` и знака — пересчёт после любого их изменения. Копируем только изменившиеся строки. */
+private fun List<ChatMessage>.withSupportRead(mark: Long?): List<ChatMessage> {
+    val limit = mark ?: 0L
+    return map {
+        val read = limit > 0L && it.role == "user" && (it.serverId ?: 0L) in 1L..limit
+        if (it.readBySupport == read) it else it.copy(readBySupport = read)
+    }
+}
 
 class ChatStore {
 
@@ -250,7 +271,8 @@ class ChatStore {
             current.copy(
                 messages = current.messages
                     .filterNot { it.serverId == serverId && it.id != localId }
-                    .map { if (it.id == localId) it.copy(serverId = serverId) else it },
+                    .map { if (it.id == localId) it.copy(serverId = serverId) else it }
+                    .withSupportRead(current.supportReadThroughId),
             )
         }
         if (confirmed) {
@@ -447,6 +469,15 @@ class ChatStore {
 
     val lastServerMessageId: Long get() = _state.value.lastServerMessageId
 
+    /** Принять водяной знак из ответа истории. `null` (старый сервер, `null`) знак не снимает. */
+    internal fun noteSupportReadThrough(id: Long?) {
+        if (id == null) return
+        _state.update { current ->
+            if (id <= (current.supportReadThroughId ?: 0L)) return@update current
+            current.copy(supportReadThroughId = id, messages = current.messages.withSupportRead(id))
+        }
+    }
+
     /**
      * Заменить всю ленту.
      *
@@ -456,7 +487,10 @@ class ChatStore {
      */
     fun replaceAll(items: List<ChatMessage>) {
         _state.update {
-            it.copy(messages = items, lastServerMessageId = bumpCursor(it.lastServerMessageId, items))
+            it.copy(
+                messages = items.withSupportRead(it.supportReadThroughId),
+                lastServerMessageId = bumpCursor(it.lastServerMessageId, items),
+            )
         }
         val kept = items.mapTo(HashSet()) { it.id }
         idConfirmed.retainAll(kept)
@@ -617,7 +651,7 @@ class ChatStore {
             added = inserted
             confirmedNow = confirmed
             current.copy(
-                messages = merged,
+                messages = merged.withSupportRead(current.supportReadThroughId),
                 retryable = retryable,
                 lastServerMessageId = bumpCursor(current.lastServerMessageId, items),
             )
@@ -750,6 +784,8 @@ class ChatStore {
             current.copy(
                 messages = kept,
                 lastServerMessageId = 0L,
+                // Знак относился к треду прежнего устройства; оставшиеся строки без серверного id.
+                supportReadThroughId = null,
                 // Старые страницы считались от треда прежнего устройства — заново их скажет хвост.
                 hasOlder = false,
                 loadingOlder = false,

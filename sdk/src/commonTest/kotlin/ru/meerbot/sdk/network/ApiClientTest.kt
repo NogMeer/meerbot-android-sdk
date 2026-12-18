@@ -72,6 +72,26 @@ class ApiClientTest {
         assertEquals("2", reply.getJSONObject("button").getString("buttonId"))
     }
 
+    /** Число — знак; `null`, отсутствие поля и мусор — «прочтение неизвестно», лента при этом цела. */
+    @Test
+    fun `водяной знак прочтения поддержкой разбирается без падений`() = runBlocking {
+        server.enqueue(registerResponse())
+        val values = listOf("7", "null", null, "\"7\"", "true", "0", "-3", "7.9", "2147483648")
+        values.forEach { value ->
+            val field = value?.let { ""","supportReadThroughId":$it""" } ?: ""
+            server.enqueue(MockResponse().setBody(
+                """{"messages":[{"id":5,"role":"user","content":"привет"}],"hasMore":false,"mode":"human"$field}"""
+            ))
+        }
+        val api = client()
+        val parsed = values.map {
+            val page = api.history(since = 1)
+            assertEquals("мусор в знаке не роняет ленту", listOf(5L), page.messages.map { m -> m.id })
+            page.supportReadThroughId
+        }
+        assertEquals(listOf<Long?>(7L, null, null, null, null, null, null, null, null), parsed)
+    }
+
     @Test
     fun `клик принимает 204 а оценка при конфликте берётся с сервера`() = runBlocking {
         server.enqueue(registerResponse())

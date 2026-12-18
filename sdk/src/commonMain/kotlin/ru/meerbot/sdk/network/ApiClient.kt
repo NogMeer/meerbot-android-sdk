@@ -65,6 +65,14 @@ data class HistoryPage(
      * В теле класса — вне конструктора и `equals` публичного data-класса.
      */
     internal var clientMessageIdsSupported: Boolean = false
+    /**
+     * Сообщения пользователя с серверным id не больше этого прочитаны поддержкой
+     * (`supportReadThroughId`). `null` — поля нет (старый сервер), сервер прислал `null`
+     * (поддержка ещё ничего не читала) или значение не целое из `1..Int.MAX_VALUE`: прочтение
+     * неизвестно, остаётся только «доставлено». В теле класса — вне конструктора и `equals`.
+     */
+    var supportReadThroughId: Long? = null
+        internal set
     internal var receipts: ApiClient.ReceiptSummary? = null
     internal var reactions: List<ChatStreamEvent.Reaction> = emptyList()
 }
@@ -690,6 +698,11 @@ class ApiClient internal constructor(
         ).apply {
             receipts = if (json.has("unreadCount")) json.readSummary() else null
             clientMessageIdsSupported = clientIdsSupported
+            // Строго: `optLong` превратил бы "7" и 7.9 в 7. Мусор ленту не роняет — «неизвестно».
+            supportReadThroughId = when (val raw = json.opt("supportReadThroughId")) {
+                is Int, is Long -> (raw as Number).toLong().takeIf { it in 1L..Int.MAX_VALUE.toLong() }
+                else -> null
+            }
             val changes = json.optJSONArray("reactions")
             if (changes != null) {
                 reactions = (0 until minOf(changes.length(), REACTION_LIMIT)).mapNotNull { index ->

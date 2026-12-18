@@ -666,4 +666,71 @@ class ChatStoreMergeTest {
         store.mergeServerMessages(listOf(pending))
         assertEquals(4, store.messages.single().buttons.single().value)
     }
+
+    // ─── Прочтение поддержкой ───
+
+    private fun ChatStore.readFlags() = messages.filter { it.serverId != null }.associate { it.serverId!! to it.readBySupport }
+
+    @Test
+    fun `прочтение поддержкой помечает только свои сообщения до знака`() {
+        val store = ChatStore()
+        store.mergeServerMessages(listOf(
+            serverMessage(1, role = "user", text = "a"), serverMessage(2, text = "b"),
+            serverMessage(3, role = "user", text = "c"),
+        ))
+        assertEquals("без знака прочтение неизвестно", mapOf(1L to false, 2L to false, 3L to false), store.readFlags())
+
+        store.noteSupportReadThrough(2)
+        assertEquals(2L, store.state.value.supportReadThroughId)
+        assertEquals("ответ поддержки флага не получает", mapOf(1L to true, 2L to false, 3L to false), store.readFlags())
+
+        store.noteSupportReadThrough(3)
+        assertEquals(mapOf(1L to true, 2L to false, 3L to true), store.readFlags())
+    }
+
+    /** Запоздалый ответ опроса и старый узел без поля не снимают ✓✓. */
+    @Test
+    fun `знак прочтения не убывает`() {
+        val store = ChatStore()
+        store.mergeServerMessages(listOf(serverMessage(4, role = "user", text = "a")))
+        store.noteSupportReadThrough(5)
+        store.noteSupportReadThrough(3)
+        store.noteSupportReadThrough(null)
+        assertEquals(5L, store.state.value.supportReadThroughId)
+        assertTrue(store.messages.single().readBySupport)
+    }
+
+    /** Строки, пришедшие после знака (в том числе старая страница `before`), получают флаг при вставке. */
+    @Test
+    fun `старая страница получает флаг прочтения`() {
+        val store = ChatStore()
+        store.mergeServerMessages(listOf(serverMessage(20, role = "user", text = "новое")))
+        store.noteSupportReadThrough(20)
+        store.mergeServerMessages(listOf(serverMessage(10, role = "user", text = "старое"), serverMessage(11, text = "ответ")))
+        assertEquals(listOf(10L, 11L, 20L), store.messages.map { it.serverId })
+        assertEquals(mapOf(10L to true, 11L to false, 20L to true), store.readFlags())
+    }
+
+    @Test
+    fun `локальное сообщение получает флаг после подтверждения id`() {
+        val store = ChatStore()
+        val local = store.appendUserMessage("вопрос")
+        store.noteSupportReadThrough(9)
+        assertFalse("без серверного id — даже не доставлено", store.messages.single().readBySupport)
+        store.confirmUserMessage(local.id, 9)
+        assertTrue(store.messages.single().readBySupport)
+    }
+
+    @Test
+    fun `смена треда и выход сбрасывают знак`() {
+        val store = ChatStore()
+        store.mergeServerMessages(listOf(serverMessage(3, role = "user", text = "a")))
+        store.noteSupportReadThrough(3)
+        store.resetForDeviceChange()
+        assertNull(store.state.value.supportReadThroughId)
+        store.noteSupportReadThrough(1)
+        store.resetForLogout()
+        assertNull(store.state.value.supportReadThroughId)
+        assertTrue(store.messages.isEmpty())
+    }
 }

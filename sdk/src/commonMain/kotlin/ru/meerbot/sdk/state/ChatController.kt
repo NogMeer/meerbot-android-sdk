@@ -1052,6 +1052,7 @@ class ChatController internal constructor(
         clientIds = batches.fold(emptyMap()) { acc, b -> acc + b.clientIds },
         clientIdsSupported = batches.any { it.clientIdsSupported },
         hasMore = hasMore,
+        supportReadThroughId = batches.mapNotNull { it.supportReadThroughId }.maxOrNull(),
     )
 
     /**
@@ -1134,6 +1135,7 @@ class ChatController internal constructor(
         val clientIds: Map<Long, String>,
         val clientIdsSupported: Boolean,
         val hasMore: Boolean,
+        val supportReadThroughId: Long?,
     )
 
     private fun historyBatch(page: HistoryPage, requestVersion: Long): HistoryBatch {
@@ -1147,6 +1149,7 @@ class ChatController internal constructor(
                 item.clientMessageId?.let { item.id to it }
             }.toMap(),
             clientIdsSupported = page.clientMessageIdsSupported,
+            supportReadThroughId = page.supportReadThroughId,
         )
     }
 
@@ -1154,6 +1157,8 @@ class ChatController internal constructor(
         // Признак поддержки — по наличию ключа у строк пользователя, даже пустого: только он
         // говорит, что молчание сервера об id означает «строка не наша», а не «старый сервер».
         if (batch.clientIdsSupported) store.markClientIdsSupported()
+        // До слияния: строки страницы (в том числе старые, `before`) получают флаг сразу при вставке.
+        store.noteSupportReadThrough(batch.supportReadThroughId)
         val changes = batch.changes.associate { it.messageId to orderedChange(it, batch.requestVersion) }
         return store.mergeServerMessages(batch.items, batch.clientIds, updateReactions = false, changes = changes)
     }
